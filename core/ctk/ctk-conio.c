@@ -56,14 +56,53 @@ static unsigned char
 cputsn(char *str, unsigned char len)
 {
   unsigned char cnt = 0;
-  char c;
+  unsigned char c;
 
   while(cnt < len) {
-    c = *str;
+    c = (unsigned char)*str;
     if(c == 0) {
       break;
     }
-    cputc(c);
+#ifdef __APPLE2__
+    /* Bit 7+6: MouseText ($40-$5F, alternate set left on).
+       Bit 7 only: inverse. $00-$1F is MouseText while that set is on,
+       so @-_ is drawn from the inverse lowercase cells $60-$7F instead.
+       Space and punctuation stay in $20-$3F, which is inverse either way. */
+    if(c >= 0xe0 && c <= 0xe3) {
+      /* One text cell is two lo-res blocks. $E0..$E3 are the four
+         black/white combinations. cputc stores argument XOR $80. */
+      static const unsigned char grblock[4] = {0x00, 0x0f, 0xf0, 0xff};
+      unsigned char invflg;
+      unsigned char arg;
+
+      invflg = *(unsigned char *)0x32;
+      *(unsigned char *)0x32 = 0xff;
+      arg = grblock[c & 3] ^ 0x80;
+      cputc((char)arg);
+      *(unsigned char *)0x32 = invflg;
+    } else if(c >= 0x80) {
+      unsigned char invflg;
+
+      invflg = *(unsigned char *)0x32;
+      if(c >= 0xc0) {
+	*(volatile unsigned char *)0xC00F = 0;
+	*(unsigned char *)0x32 = 0x7f;
+	cputc((char)(0x40 | (c & 0x1f)));
+      } else if((c & 0x3f) < 0x20) {
+	*(volatile unsigned char *)0xC00F = 0;
+	*(unsigned char *)0x32 = 0xff;
+	cputc((char)(0xe0 | (c & 0x1f)));
+      } else {
+	revers(1);
+	cputc((char)(c & 0x3f));
+      }
+      *(unsigned char *)0x32 = invflg;
+    } else {
+      cputc((char)c);
+    }
+#else /* __APPLE2__ */
+    cputc((char)c);
+#endif /* __APPLE2__ */
     ++str;
     ++cnt;
   }

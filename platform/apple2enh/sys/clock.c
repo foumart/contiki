@@ -42,7 +42,7 @@
  */
 
 static unsigned char tick = 14;
-static clock_time_t time;
+static clock_time_t uptime;
 
 /*-----------------------------------------------------------------------------------*/
 void
@@ -65,19 +65,19 @@ clock_update(void)
   count += tick;
   if(count > 1000) {
     count = 0;
-    ++time;
+    ++uptime;
   }
 }
 /*-----------------------------------------------------------------------------------*/
 clock_time_t
 clock_time(void)
 {
-  return time;
+  return uptime;
 }
 /*-----------------------------------------------------------------------------------*/
 unsigned long
 clock_seconds(void)
 {
-  return time / CLOCK_CONF_SECOND;
+  return uptime / CLOCK_CONF_SECOND;
 }
 /*-----------------------------------------------------------------------------------*/

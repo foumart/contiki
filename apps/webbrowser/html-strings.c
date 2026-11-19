@@ -7,9 +7,18 @@ const char html_slashdiv[6] =
 const char html_slashform[7] = 
 /* "/form\0" */
 {0x2f, 0x66, 0x6f, 0x72, 0x6d, 00, };
+const char html_slashgr[5] = 
+/* "/gr\0" */
+{0x2f, 0x67, 0x72, 00, };
 const char html_slashh[4] = 
 /* "/h\0" */
 {0x2f, 0x68, 00, };
+const char html_slashhome[7] = 
+/* "/home\0" */
+{0x2f, 0x68, 0x6f, 0x6d, 0x65, 00, };
+const char html_slashi[4] = 
+/* "/i\0" */
+{0x2f, 0x69, 00, };
 const char html_slashscript[9] = 
 /* "/script\0" */
 {0x2f, 0x73, 0x63, 0x72, 0x69, 0x70, 0x74, 00, };
@@ -19,6 +28,9 @@ const char html_slashselect[9] =
 const char html_slashstyle[8] = 
 /* "/style\0" */
 {0x2f, 0x73, 0x74, 0x79, 0x6c, 0x65, 00, };
+const char html_slashu[4] = 
+/* "/u\0" */
+{0x2f, 0x75, 00, };
 const char html_a[3] = 
 /* "a\0" */
 {0x61, 00, };
@@ -31,6 +43,12 @@ const char html_br[4] =
 const char html_form[6] = 
 /* "form\0" */
 {0x66, 0x6f, 0x72, 0x6d, 00, };
+const char html_gr[4] = 
+/* "gr\0" */
+{0x67, 0x72, 00, };
+const char html_gr2[5] = 
+/* "gr2\0" */
+{0x67, 0x72, 0x32, 00, };
 const char html_h1[4] = 
 /* "h1\0" */
 {0x68, 0x31, 00, };
@@ -43,6 +61,12 @@ const char html_h3[4] =
 const char html_h4[4] = 
 /* "h4\0" */
 {0x68, 0x34, 00, };
+const char html_home[6] = 
+/* "home\0" */
+{0x68, 0x6f, 0x6d, 0x65, 00, };
+const char html_i[3] = 
+/* "i\0" */
+{0x69, 00, };
 const char html_img[5] = 
 /* "img\0" */
 {0x69, 0x6d, 0x67, 00, };
@@ -67,6 +91,9 @@ const char html_style[7] =
 const char html_tr[4] = 
 /* "tr\0" */
 {0x74, 0x72, 00, };
+const char html_u[3] = 
+/* "u\0" */
+{0x75, 00, };
 const char html_href[6] = 
 /* "href\0" */
 {0x68, 0x72, 0x65, 0x66, 00, };

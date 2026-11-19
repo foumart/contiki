@@ -42,6 +42,10 @@
 #include "lib/petsciiconv.h"
 #include "sys/arg.h"
 #include "sys/log.h"
+#ifdef __APPLE2__
+#include <apple2.h>
+#include <conio.h>
+#endif /* __APPLE2__ */
 #if WWW_CONF_WITH_WGET
 #include "program-handler.h"
 #endif /* WWW_CONF_WITH_WGET */
@@ -52,8 +56,127 @@
 
 #include "www.h"
 
+#include "sys/etimer.h"
+#ifdef __APPLE2__
+#ifdef WITH_MOUSE
+#include <mouse.h>
+#endif /* WITH_MOUSE */
+#endif /* __APPLE2__ */
+
 /* Explicitly declare itoa as it is non-standard and not necessarily in stdlib.h */
 char *itoa(int value, char *str, int base);
+
+#ifdef __APPLE2__
+/* <gr> is 1 (full lo-res), <gr2> is 2 (mixed). 0 means the page stays text. */
+static unsigned char gr_pending;
+static unsigned char gr_showing;
+static unsigned char gr_armed;
+static unsigned char home_page;
+static struct etimer gr_timer;
+
+#define GR_SOFT(addr) ((*(volatile uint8_t *)(addr)) = 0)
+
+static void gr_leave(void);
+static void gr_enter(void);
+static void gr_poll(void);
+static void redraw_window(void);
+
+static void
+gr_leave(void)
+{
+  if(gr_showing) {
+    GR_SOFT(0xC051); /* TXTSET */
+#ifdef WITH_80COL
+    videomode(VIDEOMODE_80COL);
+#endif /* WITH_80COL */
+    gr_showing = 0;
+  }
+  gr_pending = 0;
+  gr_armed = 0;
+}
+
+static void
+gr_enter(void)
+{
+  unsigned char mode;
+
+  mode = gr_pending;
+  gr_pending = 0;
+  if(mode != 1 && mode != 2) {
+    return;
+  }
+  GR_SOFT(0xC010); /* clear the keyboard strobe */
+  GR_SOFT(0xC054); /* page 1 */
+  GR_SOFT(0xC056); /* lo-res, not hi-res */
+#ifdef WITH_80COL
+  /* Lo-res is the 40-column page in main memory. Drop 80-column video
+     or the picture is read from the wrong half of the screen. */
+  GR_SOFT(0xC00C);
+#endif /* WITH_80COL */
+  if(mode == 2) {
+    GR_SOFT(0xC053); /* mixed: bottom four rows stay text */
+  } else {
+    GR_SOFT(0xC052); /* full graphics */
+  }
+  GR_SOFT(0xC050); /* TXTCLR */
+  gr_showing = 1;
+  gr_armed = 0;
+  etimer_set(&gr_timer, CLOCK_SECOND / 8);
+}
+
+static void
+gr_poll(void)
+{
+  unsigned char key;
+  unsigned char down;
+
+  if(!gr_showing) {
+    return;
+  }
+  key = *(volatile uint8_t *)0xC000;
+#ifdef WITH_MOUSE
+  down = mouse_buttons() != 0;
+#else /* WITH_MOUSE */
+  down = 0;
+#endif /* WITH_MOUSE */
+  /* Ignore a button or key that was already down when the page flipped. */
+  if(!gr_armed) {
+    if(!down && (key & 0x80) == 0) {
+      gr_armed = 1;
+    }
+    return;
+  }
+  if(down || (key & 0x80)) {
+    GR_SOFT(0xC010);
+    gr_leave();
+    redraw_window();
+  }
+}
+#endif /* __APPLE2__ */
+
+void
+htmlparser_graphics(unsigned char mode)
+{
+#ifdef __APPLE2__
+  if(mode == 1 || mode == 2) {
+    gr_pending = mode;
+  }
+#else /* __APPLE2__ */
+  (void)mode;
+#endif /* __APPLE2__ */
+}
+/*-----------------------------------------------------------------------------------*/
+void
+htmlparser_home(void)
+{
+#ifdef __APPLE2__
+  home_page = 1;
+#endif /* __APPLE2__ */
+}
+/*-----------------------------------------------------------------------------------*/
+#ifdef __APPLE2__
+static void home_draw(void);
+#endif /* __APPLE2__ */
 
 /* The array that holds the current URL. */
 static char url[WWW_CONF_MAX_URLLEN + 1];
@@ -181,6 +304,10 @@ static unsigned char loading;
 static unsigned short firsty, pagey;
 static unsigned char newlines;
 
+/* 1: a flushed word is followed by one space. <a> turns this off so the
+   tag does not invent a gap of its own. */
+static unsigned char wordgap = 1;
+
 static unsigned char count;
 static char receivingmsgs[4][23] = {
   "Receiving web page ...",
@@ -273,7 +400,13 @@ show_url(void)
 static void
 start_loading(void)
 {
+#ifdef __APPLE2__
+  gr_leave();
+#endif /* __APPLE2__ */
   loading = 1;
+#ifdef __APPLE2__
+  home_page = 0;
+#endif /* __APPLE2__ */
   x = y = 0;
   pagey = 0;
   newlines = 0;
@@ -289,13 +422,68 @@ show_statustext(char *text)
   CTK_WIDGET_REDRAW(&statustext);
 }
 /*-----------------------------------------------------------------------------------*/
+#ifdef __APPLE2__
+/* Draw the loaded page at the top-left of a cleared 40-column screen.
+   '#' is both blocks black. 'w' is both blocks white. 'q' is top white,
+   bottom black, which no normal character stores. 'p' is left to cputc:
+   top black, bottom white. */
+static void
+home_draw(void)
+{
+  unsigned char y;
+  unsigned char i;
+  unsigned char c;
+  char *line;
+
+#ifdef WITH_80COL
+  videomode(VIDEOMODE_40COL);
+#endif /* WITH_80COL */
+  clrscr();
+  for(y = 0; y < WWW_CONF_WEBPAGE_HEIGHT && y < 24; ++y) {
+    line = webpage + (unsigned short)y * WWW_CONF_WEBPAGE_WIDTH;
+    gotoxy(0, y);
+    for(i = 0; i < 40 && line[i] != 0; ++i) {
+      c = (unsigned char)line[i];
+      if(c == '#') {
+	*(unsigned char *)0x32 = 0x00;
+	cputc(' ');
+	*(unsigned char *)0x32 = 0xff;
+      } else if(c == 'w') {
+	cputc(0x7f);
+      } else if(c == 'q') {
+	*(unsigned char *)0x32 = 0x0f;
+	cputc('/');
+	*(unsigned char *)0x32 = 0xff;
+      } else {
+	cputc((char)c);
+      }
+    }
+  }
+}
+#endif /* __APPLE2__ */
+/*-----------------------------------------------------------------------------------*/
 static void
 end_page(char *status, void *focus)
 {
+#ifdef __APPLE2__
+  if(home_page) {
+    home_draw();
+    if(gr_pending) {
+      gr_enter();
+    }
+    return;
+  }
+#endif /* __APPLE2__ */
   show_statustext(status);
   petsciiconv_topetscii(webpageptr - x, x);
   CTK_WIDGET_FOCUS(&mainwindow, focus);
   redraw_window();
+#ifdef __APPLE2__
+  /* The text page is the lo-res page. Flip after the window is drawn. */
+  if(gr_pending) {
+    gr_enter();
+  }
+#endif /* __APPLE2__ */
   log_message("Page attribs free: ", itoa(pageattribs + sizeof(pageattribs) - pageattribptr,
                                           pageattribs + sizeof(pageattribs) - 5, 10));
 }
@@ -457,6 +645,9 @@ log_back(void)
 static void
 quit(void)
 {
+#ifdef __APPLE2__
+  gr_leave();
+#endif /* __APPLE2__ */
   ctk_window_close(&mainwindow);
   process_exit(&www_process);
   LOADER_UNLOAD();
@@ -503,6 +694,24 @@ PROCESS_THREAD(www_process, ev, data)
   while(1) {
 
     PROCESS_WAIT_EVENT();
+
+#ifdef __APPLE2__
+    if(gr_showing) {
+      if(ev == tcpip_event) {
+	webclient_appcall(data);
+      } else if(ev == ctk_signal_window_close ||
+		ev == PROCESS_EVENT_EXIT) {
+	gr_leave();
+	quit();
+      } else {
+	gr_poll();
+	if(gr_showing) {
+	  etimer_reset(&gr_timer);
+	}
+      }
+      continue;
+    }
+#endif /* __APPLE2__ */
 
     if(ev == tcpip_event) {
       webclient_appcall(data);
@@ -744,8 +953,10 @@ add_pagewidget(char *text, unsigned char size, char *attrib, unsigned char type,
     return;
   }
 
-  maxwidth = size ? WWW_CONF_WEBPAGE_WIDTH - (1 + 2 * border)
-		  : WWW_CONF_WEBPAGE_WIDTH;
+  maxwidth = (type == CTK_WIDGET_HYPERLINK)
+    ? WWW_CONF_WEBPAGE_WIDTH
+    : (size ? WWW_CONF_WEBPAGE_WIDTH - (1 + 2 * border)
+	    : WWW_CONF_WEBPAGE_WIDTH);
 
   /* If the text of the link is too long so that it does not fit into
      the width of the current window, counting from the current x
@@ -776,7 +987,11 @@ add_pagewidget(char *text, unsigned char size, char *attrib, unsigned char type,
     wptr += border;
     memcpy(wptr, text, size);
     wptr[size] = 0;
-    wptr[size + border] = ' ';
+    /* Hyperlinks sit tight against the next character. Buttons still
+       keep a gap after the closing bracket. */
+    if(type != CTK_WIDGET_HYPERLINK) {
+      wptr[size + border] = ' ';
+    }
 
     switch(type) {
     case CTK_WIDGET_HYPERLINK: {
@@ -826,9 +1041,9 @@ add_pagewidget(char *text, unsigned char size, char *attrib, unsigned char type,
 #endif /* WWW_CONF_FORMS */
     }
   }
-  /* Increase the x coordinate with the length of the link text plus
-     the extra space behind it and the CTK button markers. */
-  if(size) {
+  /* Buttons reserve the bracket cells and one gap. A hyperlink is
+     exactly as wide as its label. */
+  if(size && type != CTK_WIDGET_HYPERLINK) {
     size += 1 + 2 * border;
   }
   x += size;
@@ -879,12 +1094,26 @@ htmlparser_newline(void)
 }
 /*-----------------------------------------------------------------------------------*/
 void
+htmlparser_set_wordgap(unsigned char on)
+{
+  wordgap = on;
+}
+/*-----------------------------------------------------------------------------------*/
+void
 htmlparser_word(char *word, unsigned char wordlen)
 {
+  unsigned char extra;
+
   newlines = 0;
+  extra = wordgap;
+#ifdef __APPLE2__
+  if(home_page) {
+    extra = 0;
+  }
+#endif /* __APPLE2__ */
 
   if(loading) {
-    if(wordlen + 1 > WWW_CONF_WEBPAGE_WIDTH - x) {
+    if(wordlen + extra > WWW_CONF_WEBPAGE_WIDTH - x) {
       htmlparser_newline();
     }
 
@@ -892,10 +1121,12 @@ htmlparser_word(char *word, unsigned char wordlen)
       if(pagey == firsty) {
 	memcpy(webpageptr, word, wordlen);
 	webpageptr += wordlen;
-	*webpageptr = ' ';
-	++webpageptr;
+	if(extra) {
+	  *webpageptr = ' ';
+	  ++webpageptr;
+	}
       }
-      x += wordlen + 1;
+      x += wordlen + extra;
       if(x == WWW_CONF_WEBPAGE_WIDTH) {
 	htmlparser_newline();
       }
@@ -906,11 +1137,28 @@ htmlparser_word(char *word, unsigned char wordlen)
 void
 htmlparser_link(char *text, unsigned char textlen, char *url)
 {
+  unsigned char lead;
+  unsigned char end;
+
   /* No link for https or fragment-only as we would't be able to handle it anyway. */
   if(url[0] == ISO_hash || strncmp(url, http_https, sizeof(http_https) - 1) == 0) {
     htmlparser_word(text, textlen);
-  } else {
-    add_pagewidget(text, textlen, url, CTK_WIDGET_HYPERLINK, 0);
+    return;
+  }
+
+  /* Spaces written inside the tag are not part of the label, and they
+     are not printed beside it either. */
+  lead = 0;
+  end = textlen;
+  while(lead < end && text[lead] == ISO_space) {
+    ++lead;
+  }
+  while(end > lead && text[end - 1] == ISO_space) {
+    --end;
+  }
+  if(end > lead) {
+    add_pagewidget(text + lead, (unsigned char)(end - lead), url,
+		   CTK_WIDGET_HYPERLINK, 0);
   }
 }
 /*-----------------------------------------------------------------------------------*/

@@ -47,6 +47,12 @@ void htmlparser_inputfield(unsigned char type,
 			   char *name);
 void htmlparser_newline(void);
 void htmlparser_word(char *word, unsigned char wordlen);
+/* 0: the next flushed word is not followed by a gap. 1: normal word gap. */
+void htmlparser_set_wordgap(unsigned char on);
+/* mode 1: full lo-res. mode 2: mixed lo-res, bottom four lines stay text. */
+void htmlparser_graphics(unsigned char mode);
+/* <home> draws the page on a cleared 40-column screen, with no window. */
+void htmlparser_home(void);
 
 
 #define HTMLPARSER_INPUTTYPE_NONE   0

@@ -154,6 +154,7 @@ struct htmlparser_state {
 
   char word[WWW_CONF_WEBPAGE_WIDTH];
   unsigned char wordlen;
+  unsigned char style;
 
 #if WWW_CONF_FORMS
   char formaction[WWW_CONF_MAX_FORMACTIONLEN + 1];
@@ -165,6 +166,9 @@ struct htmlparser_state {
 };
 
 static struct htmlparser_state s;
+/* Set when </a> just closed, so a following space is one real gap and
+   a following tag is not. */
+static unsigned char after_link;
 
 /*-----------------------------------------------------------------------------------*/
 static char last[1] = {(char)0xff};
@@ -177,47 +181,65 @@ static const char *tags[] = {
   html_slashdiv,
 #define TAG_SLASHFORM   2
   html_slashform,
-#define TAG_SLASHH      3
+#define TAG_SLASHGR     3
+  html_slashgr,
+#define TAG_SLASHH      4
   html_slashh,
-#define TAG_SLASHSCRIPT 4
+#define TAG_SLASHHOME   5
+  html_slashhome,
+#define TAG_SLASHI      6
+  html_slashi,
+#define TAG_SLASHSCRIPT 7
   html_slashscript,
-#define TAG_SLASHSELECT 5
+#define TAG_SLASHSELECT 8
   html_slashselect,
-#define TAG_SLASHSTYLE  6
+#define TAG_SLASHSTYLE  9
   html_slashstyle,
-#define TAG_A           7
+#define TAG_SLASHU     10
+  html_slashu,
+#define TAG_A          11
   html_a,
-#define TAG_BODY        8
+#define TAG_BODY       12
   html_body,
-#define TAG_BR          9
+#define TAG_BR         13
   html_br,
-#define TAG_FORM       10
+#define TAG_FORM       14
   html_form,
-#define TAG_H1         11
+#define TAG_GR         15
+  html_gr,
+#define TAG_GR2        16
+  html_gr2,
+#define TAG_H1         17
   html_h1,
-#define TAG_H2         12
+#define TAG_H2         18
   html_h2,
-#define TAG_H3         13
+#define TAG_H3         19
   html_h3,
-#define TAG_H4         14
+#define TAG_H4         20
   html_h4,
-#define TAG_IMG        15
+#define TAG_HOME       21
+  html_home,
+#define TAG_I          22
+  html_i,
+#define TAG_IMG        23
   html_img,
-#define TAG_INPUT      16
+#define TAG_INPUT      24
   html_input,
-#define TAG_LI         17
+#define TAG_LI         25
   html_li,
-#define TAG_P          18
+#define TAG_P          26
   html_p,
-#define TAG_SCRIPT     19
+#define TAG_SCRIPT     27
   html_script, 
-#define TAG_SELECT     20
+#define TAG_SELECT     28
   html_select,
-#define TAG_STYLE      21
+#define TAG_STYLE      29
   html_style,
-#define TAG_TR         22
+#define TAG_TR         30
   html_tr,
-#define TAG_LAST       23
+#define TAG_U          31
+  html_u,
+#define TAG_LAST       32
   last,
 };
 
@@ -250,6 +272,9 @@ htmlparser_init(void)
   s.majorstate = s.lastmajorstate = MAJORSTATE_DISCARD;
   s.minorstate = MINORSTATE_TEXT;
   s.wordlen = 0;
+  s.style = 0;
+  after_link = 0;
+  htmlparser_set_wordgap(1);
 #if WWW_CONF_FORMS
   s.formaction[0] = 0;
 #endif /* WWW_CONF_FORMS */
@@ -289,8 +314,19 @@ switch_majorstate(unsigned char newstate)
 static void
 add_char(unsigned char c)
 {
-  if(s.wordlen < WWW_CONF_WEBPAGE_WIDTH - 1 && c < 0x80) {
-    s.word[s.wordlen] = c;
+  /* <u> is MouseText ($40-$5F with the alternate set). <i> is inverse.
+     A-Z are drawn from $60-$7F so they stay letters while that set is on. */
+  if(s.style == 2 && c >= 0x40 && c <= 0x5f) {
+    c = 0xc0 | (c & 0x1f);
+  } else if(s.style == 1 && c < 0x60) {
+    c = 0x80 | (c & 0x3f);
+  } else if(c >= 0xe0 && c <= 0xe3) {
+    /* Lo-res block: both halves black, mixed, or both white. */
+  } else if(c >= 0x80) {
+    return;
+  }
+  if(s.wordlen < WWW_CONF_WEBPAGE_WIDTH - 1) {
+    s.word[s.wordlen] = (char)c;
     ++s.wordlen;
   }
 }
@@ -389,6 +425,32 @@ parse_tag(void)
   case TAG_SLASHH:
     newline();
     break;
+  case TAG_GR:
+    htmlparser_graphics(1);
+    break;
+  case TAG_GR2:
+    htmlparser_graphics(2);
+    break;
+  case TAG_HOME:
+  case TAG_SLASHHOME:
+    htmlparser_home();
+    break;
+  case TAG_I:
+    s.style = 1;
+    break;
+  case TAG_SLASHI:
+    if(s.style == 1) {
+      s.style = 0;
+    }
+    break;
+  case TAG_U:
+    s.style = 2;
+    break;
+  case TAG_SLASHU:
+    if(s.style == 2) {
+      s.style = 0;
+    }
+    break;
   case TAG_LI:
     if(s.tagattr[0] == 0) {
       newline();
@@ -429,7 +491,12 @@ parse_tag(void)
     PRINTF(("A %s %s\n", s.tagattr, s.tagattrparam));
     if(strncmp(s.tagattr, html_href, sizeof(html_href)) == 0 && s.tagattrparam[0] != 0) {
       strcpy(s.linkurl, s.tagattrparam);
+      /* Flush the previous word without the automatic gap. A space
+         that was really in the page already flushed that word. */
+      htmlparser_set_wordgap(0);
       do_word();
+      htmlparser_set_wordgap(1);
+      after_link = 0;
       switch_majorstate(MAJORSTATE_LINK);
     }
     break;
@@ -439,6 +506,7 @@ parse_tag(void)
       s.word[s.wordlen] = 0;
       htmlparser_link(s.word, s.wordlen, s.linkurl);
       s.wordlen = 0;
+      after_link = 1;
     }
     break;
 #if WWW_CONF_FORMS
@@ -536,15 +604,31 @@ parse_word(char *data, uint8_t dlen)
     for(i = 0; i < len; ++i) {
       c = data[i];
       if(iswhitespace(c)) {
-	do_word();
+	/* The link widget no longer reserves a cell. A real space after
+	   </a> still separates the next word; a newline does not. */
+	if(after_link && s.wordlen == 0 && c == ISO_space) {
+	  after_link = 0;
+	  htmlparser_set_wordgap(0);
+	  add_char(ISO_space);
+	  do_word();
+	  htmlparser_set_wordgap(1);
+	} else {
+	  if(c != ISO_space) {
+	    after_link = 0;
+	  }
+	  do_word();
+	}
       } else if(c == ISO_lt) {
+	after_link = 0;
 	s.minorstate = MINORSTATE_TAG;
 	s.tagptr = 0;
 	break;
       } else if(c == ISO_ampersand) {
+	after_link = 0;
 	s.minorstate = MINORSTATE_EXTCHAR;
 	break;
       } else {
+	after_link = 0;
 	add_char(c);
       }
     }
