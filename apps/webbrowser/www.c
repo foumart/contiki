@@ -45,6 +45,9 @@
 #ifdef __APPLE2__
 #include <apple2.h>
 #include <conio.h>
+#if CTK_CONF_MOUSE_SUPPORT
+#include "ctk/ctk-mouse.h"
+#endif /* CTK_CONF_MOUSE_SUPPORT */
 #endif /* __APPLE2__ */
 #if WWW_CONF_WITH_WGET
 #include "program-handler.h"
@@ -72,6 +75,8 @@ char *itoa(int value, char *str, int base);
 static unsigned char gr_pending;
 static unsigned char gr_showing;
 static unsigned char gr_armed;
+static unsigned char gr_pressed;
+static unsigned char gr_quiet;
 static unsigned char home_page;
 static struct etimer gr_timer;
 
@@ -79,8 +84,30 @@ static struct etimer gr_timer;
 
 static void gr_leave(void);
 static void gr_enter(void);
-static void gr_poll(void);
+static unsigned char gr_poll(void);
 static void redraw_window(void);
+static void dgr_draw(void);
+
+/* The pointer saves the screen byte under it and puts it back when it
+   moves, so it is hidden while anything is written to the screen. */
+#if CTK_CONF_MOUSE_SUPPORT
+#define GR_MOUSE_HIDE() ctk_mouse_hide()
+#define GR_MOUSE_SHOW() ctk_mouse_show()
+#else /* CTK_CONF_MOUSE_SUPPORT */
+#define GR_MOUSE_HIDE()
+#define GR_MOUSE_SHOW()
+#endif /* CTK_CONF_MOUSE_SUPPORT */
+
+/* Stop CTK from drawing into the picture: no rollover highlights, no
+   status updates, no clicks or keys taken. The pointer still moves. */
+static void
+gr_silence(void)
+{
+  if(!gr_quiet) {
+    gr_quiet = 1;
+    ctk_mode_set(CTK_MODE_EXTERNAL);
+  }
+}
 
 static void
 gr_leave(void)
@@ -95,10 +122,20 @@ gr_leave(void)
 #else /* WITH_80COL */
     GR_SOFT(0xC00C); /* 80COL off */
 #endif /* WITH_80COL */
+    /* The picture is still in screen memory; the window redraw does not
+       cover every cell. */
+    GR_MOUSE_HIDE();
+    clrscr();
+    GR_MOUSE_SHOW();
     gr_showing = 0;
+  }
+  if(gr_quiet) {
+    gr_quiet = 0;
+    ctk_mode_set(CTK_MODE_NORMAL);
   }
   gr_pending = 0;
   gr_armed = 0;
+  gr_pressed = 0;
 }
 
 static void
@@ -111,6 +148,7 @@ gr_enter(void)
   if(mode < 1 || mode > 3) {
     return;
   }
+  gr_silence();
   GR_SOFT(0xC010); /* clear the keyboard strobe */
   GR_SOFT(0xC054); /* page 1 */
   GR_SOFT(0xC056); /* lo-res, not hi-res */
@@ -135,17 +173,20 @@ gr_enter(void)
   GR_SOFT(0xC050); /* TXTCLR */
   gr_showing = mode;
   gr_armed = 0;
+  gr_pressed = 0;
   etimer_set(&gr_timer, CLOCK_SECOND / 8);
 }
 
-static void
+/* 1 when a key is pressed or the mouse button is released. Acting on the
+   release keeps CTK from seeing it as a click on the restored window. */
+static unsigned char
 gr_poll(void)
 {
   unsigned char key;
   unsigned char down;
 
   if(!gr_showing) {
-    return;
+    return 0;
   }
   key = *(volatile uint8_t *)0xC000;
 #ifdef WITH_MOUSE
@@ -158,13 +199,18 @@ gr_poll(void)
     if(!down && (key & 0x80) == 0) {
       gr_armed = 1;
     }
-    return;
+    return 0;
   }
-  if(down || (key & 0x80)) {
+  if(key & 0x80) {
     GR_SOFT(0xC010);
-    gr_leave();
-    redraw_window();
+    return 1;
   }
+  if(down) {
+    gr_pressed = 1;
+  } else if(gr_pressed) {
+    return 1;
+  }
+  return 0;
 }
 #endif /* __APPLE2__ */
 
@@ -175,10 +221,14 @@ htmlparser_graphics(unsigned char mode)
   if(mode >= 1 && mode <= 3) {
     gr_pending = mode;
   }
-  if(mode == 3) {
+  if(mode == 3 && !gr_showing) {
     /* The picture is drawn from the page buffer without a window, and
-       its digits must not get word gaps. */
+       its digits must not get word gaps. Show it now and fill in rows
+       as they arrive. */
     home_page = 1;
+    gr_silence();
+    dgr_draw();
+    gr_enter();
   }
 #else /* __APPLE2__ */
   (void)mode;
@@ -484,61 +534,134 @@ home_draw(void)
    address. Aux colors are main colors rotated one bit, which leaves
    black ($0) and white ($F) unchanged. Only the 40 visible bytes of each
    row are written so the screen holes stay intact. */
-static unsigned char dgr_auxrow[40];
+/* Two bits per cell, bit 1 top and bit 0 bottom, to a lo-res byte. */
+static const unsigned char dgr_cell[4] = {0x00, 0xf0, 0x0f, 0xff};
+static char *dgr_line;
+static unsigned char dgr_y;
+static unsigned char dgr_last;
+static unsigned char dgr_pass;
 
-static unsigned char
-dgr_hex(unsigned char c)
+/* Draw text rows y..last-1. The caller hides the pointer. This is
+   assembly as it has to fit below the heap the network driver needs.
+   Pass 0 writes the right cell of each digit (bits 1-0) to main memory,
+   pass 1 the left cell (bits 3-2) to aux. A 0 byte, a non-hex character
+   or a row past the page buffer is white. */
+static void
+dgr_rows(unsigned char y, unsigned char last)
 {
-  if(c >= '0' && c <= '9') {
-    return c - '0';
+  static unsigned char store;
+
+  dgr_y = y;
+  dgr_last = last;
+  dgr_line = webpage + (unsigned short)y * WWW_CONF_WEBPAGE_WIDTH;
+  /* With 80STORE on, PAGE2 picks aux memory for $400-$7FF. */
+  store = *(volatile uint8_t *)0xC018 & 0x80;
+  GR_SOFT(0xC001); /* 80STORE on */
+  row:
+    __asm__("lda %v", dgr_y);
+    __asm__("cmp %v", dgr_last);
+    __asm__("bcs %g", end);
+    /* Text row base address to ptr1, as the Monitor's BASCALC. */
+    __asm__("lsr a");
+    __asm__("and #3");
+    __asm__("ora #4");
+    __asm__("sta ptr1+1");
+    __asm__("lda %v", dgr_y);
+    __asm__("and #$18");
+    __asm__("bcc %g", bas);
+    __asm__("adc #$7F");
+  bas:
+    __asm__("sta ptr1");
+    __asm__("asl a");
+    __asm__("asl a");
+    __asm__("ora ptr1");
+    __asm__("sta ptr1");
+    /* Page line to ptr2; high byte 0 past the page buffer. */
+    __asm__("lda %v", dgr_line);
+    __asm__("sta ptr2");
+    __asm__("ldx %v+1", dgr_line);
+    __asm__("lda %v", dgr_y);
+    __asm__("cmp #%b", WWW_CONF_WEBPAGE_HEIGHT);
+    __asm__("bcc %g", inpage);
+    __asm__("ldx #0");
+  inpage:
+    __asm__("stx ptr2+1");
+    /* A mouse interrupt must not draw into aux while PAGE2 is on. */
+    __asm__("php");
+    __asm__("sei");
+    __asm__("stz %v", dgr_pass);
+  pass:
+    __asm__("ldy #0");
+  next:
+    __asm__("lda #$0F");
+    __asm__("ldx ptr2+1");
+    __asm__("beq %g", put);
+    __asm__("lda (ptr2),y");
+    __asm__("beq %g", white);
+    __asm__("ora #$20");     /* A-F to a-f; digits stay */
+    __asm__("sec");
+    __asm__("sbc #$30");     /* '0'..'9' to 0..9 */
+    __asm__("cmp #10");
+    __asm__("bcc %g", put);
+    __asm__("sbc #$27");     /* 'a'..'f' to 10..15, carry set by cmp */
+    __asm__("cmp #10");
+    __asm__("bcc %g", white);
+    __asm__("cmp #16");
+    __asm__("bcc %g", put);
+  white:
+    __asm__("lda #$0F");
+  put:
+    __asm__("ldx %v", dgr_pass);
+    __asm__("beq %g", low);
+    __asm__("lsr a");
+    __asm__("lsr a");
+  low:
+    __asm__("and #3");
+    __asm__("tax");
+    __asm__("lda %v,x", dgr_cell);
+    __asm__("sta (ptr1),y");
+    __asm__("iny");
+    __asm__("cpy #40");
+    __asm__("bne %g", next);
+    __asm__("lda %v", dgr_pass);
+    __asm__("bne %g", done);
+    __asm__("inc %v", dgr_pass);
+    __asm__("sta $C055");    /* PAGE2: aux */
+    __asm__("bra %g", pass);
+  done:
+    __asm__("sta $C054");    /* PAGE1: main */
+    __asm__("plp");
+    __asm__("clc");
+    __asm__("lda %v", dgr_line);
+    __asm__("adc #%b", WWW_CONF_WEBPAGE_WIDTH);
+    __asm__("sta %v", dgr_line);
+    __asm__("bcc %g", nocarry);
+    __asm__("inc %v+1", dgr_line);
+  nocarry:
+    __asm__("inc %v", dgr_y);
+    __asm__("jmp %g", row);
+  end:
+  if(!store) {
+    GR_SOFT(0xC000); /* 80STORE off */
   }
-  c |= 0x20;
-  if(c >= 'a' && c <= 'f') {
-    return c - 'a' + 10;
-  }
-  return 0x0f;
 }
 
 static void
 dgr_draw(void)
 {
-  /* Two bits per cell, bit 1 top and bit 0 bottom, to a lo-res byte. */
-  static const unsigned char cell[4] = {0x00, 0xf0, 0x0f, 0xff};
-  static unsigned char *row;
-  static char *line;
-  static unsigned char y, i, v, store;
+  GR_MOUSE_HIDE();
+  dgr_rows(0, 24);
+  GR_MOUSE_SHOW();
+}
 
-  /* With 80STORE on, PAGE2 picks aux memory for $400-$7FF. */
-  store = *(volatile uint8_t *)0xC018 & 0x80;
-  GR_SOFT(0xC001); /* 80STORE on */
-  for(y = 0; y < 24; ++y) {
-    row = (unsigned char *)(0x400 + ((y & 7) << 7) + (y >> 3) * 40);
-    line = (y < WWW_CONF_WEBPAGE_HEIGHT)
-      ? webpage + (unsigned short)y * WWW_CONF_WEBPAGE_WIDTH : NULL;
-    for(i = 0; i < 40; ++i) {
-      v = 0x0f;
-      if(line != NULL) {
-	if(line[i] == 0) {
-	  line = NULL;
-	} else {
-	  v = dgr_hex((unsigned char)line[i]);
-	}
-      }
-      dgr_auxrow[i] = cell[v >> 2];
-      row[i] = cell[v & 3];
-    }
-    /* A mouse interrupt must not draw into aux while PAGE2 is on. */
-    __asm__("php");
-    __asm__("sei");
-    GR_SOFT(0xC055);
-    for(i = 0; i < 40; ++i) {
-      row[i] = dgr_auxrow[i];
-    }
-    GR_SOFT(0xC054);
-    __asm__("plp");
-  }
-  if(!store) {
-    GR_SOFT(0xC000); /* 80STORE off */
+/* A page row is complete: show it if the picture is already up. */
+static void
+dgr_row_done(unsigned char y)
+{
+  if(gr_showing == 3 && y < 24) {
+    GR_MOUSE_HIDE();
+    dgr_rows(y, y + 1);
+    GR_MOUSE_SHOW();
   }
 }
 #endif /* __APPLE2__ */
@@ -547,13 +670,21 @@ static void
 end_page(char *status, void *focus)
 {
 #ifdef __APPLE2__
-  if(gr_pending == 3) {
+  if(gr_showing == 3 || gr_pending == 3) {
+    /* Picks up the last row, which may not have ended with a newline. */
     dgr_draw();
-    gr_enter();
+    if(gr_pending) {
+      gr_enter();
+    }
     return;
   }
   if(home_page) {
+    if(gr_pending) {
+      gr_silence();
+    }
+    GR_MOUSE_HIDE();
     home_draw();
+    GR_MOUSE_SHOW();
     if(gr_pending) {
       gr_enter();
     }
@@ -789,13 +920,20 @@ PROCESS_THREAD(www_process, ev, data)
 		ev == PROCESS_EVENT_EXIT) {
 	gr_leave();
 	quit();
+      } else if(gr_poll()) {
+	/* Leave the picture through the Back button below. */
+	gr_leave();
+	ev = ctk_signal_widget_activate;
+	w = (struct ctk_widget *)&backbutton;
       } else {
-	gr_poll();
 	if(gr_showing) {
 	  etimer_reset(&gr_timer);
 	}
+	continue;
       }
-      continue;
+      if(ev != ctk_signal_widget_activate) {
+	continue;
+      }
     }
 #endif /* __APPLE2__ */
 
@@ -1167,6 +1305,9 @@ htmlparser_newline(void)
   webpageptr += (WWW_CONF_WEBPAGE_WIDTH - x);
   ++y;
   x = 0;
+#ifdef __APPLE2__
+  dgr_row_done(y - 1);
+#endif /* __APPLE2__ */
 
 #ifdef WITH_PETSCII
   wptr = webpageptr - WWW_CONF_WEBPAGE_WIDTH;
