@@ -12,6 +12,7 @@ extern const char html_slashu[4];
 extern const char html_a[3];
 extern const char html_body[6];
 extern const char html_br[4];
+extern const char html_dgr[4];
 extern const char html_form[6];
 extern const char html_gr[4];
 extern const char html_gr2[5];

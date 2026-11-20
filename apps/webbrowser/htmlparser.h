@@ -49,7 +49,12 @@ void htmlparser_newline(void);
 void htmlparser_word(char *word, unsigned char wordlen);
 /* 0: the next flushed word is not followed by a gap. 1: normal word gap. */
 void htmlparser_set_wordgap(unsigned char on);
-/* mode 1: full lo-res. mode 2: mixed lo-res, bottom four lines stay text. */
+/* mode 1: full lo-res. mode 2: mixed lo-res, bottom four lines stay text.
+   mode 3: full double lo-res (80x48), drawn with no window. Each page
+   character is a hex digit holding two screen cells: bit 3 left-top,
+   bit 2 left-bottom, bit 1 right-top, bit 0 right-bottom; 1 is white.
+   40 digits cover one 80-cell row. Anything else, and the rest of the
+   screen, is white. */
 void htmlparser_graphics(unsigned char mode);
 /* <home> draws the page on a cleared 40-column screen, with no window. */
 void htmlparser_home(void);

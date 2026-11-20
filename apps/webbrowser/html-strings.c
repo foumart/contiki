@@ -40,7 +40,10 @@ const char html_body[6] =
 const char html_br[4] = 
 /* "br\0" */
 {0x62, 0x72, 00, };
-const char html_form[6] = 
+const char html_dgr[4] =
+/* "dgr\0" */
+{0x64, 0x67, 0x72, 00, };
+const char html_form[6] =
 /* "form\0" */
 {0x66, 0x6f, 0x72, 0x6d, 00, };
 const char html_gr[4] = 

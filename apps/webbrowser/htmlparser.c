@@ -203,43 +203,45 @@ static const char *tags[] = {
   html_body,
 #define TAG_BR         13
   html_br,
-#define TAG_FORM       14
+#define TAG_DGR        14
+  html_dgr,
+#define TAG_FORM       15
   html_form,
-#define TAG_GR         15
+#define TAG_GR         16
   html_gr,
-#define TAG_GR2        16
+#define TAG_GR2        17
   html_gr2,
-#define TAG_H1         17
+#define TAG_H1         18
   html_h1,
-#define TAG_H2         18
+#define TAG_H2         19
   html_h2,
-#define TAG_H3         19
+#define TAG_H3         20
   html_h3,
-#define TAG_H4         20
+#define TAG_H4         21
   html_h4,
-#define TAG_HOME       21
+#define TAG_HOME       22
   html_home,
-#define TAG_I          22
+#define TAG_I          23
   html_i,
-#define TAG_IMG        23
+#define TAG_IMG        24
   html_img,
-#define TAG_INPUT      24
+#define TAG_INPUT      25
   html_input,
-#define TAG_LI         25
+#define TAG_LI         26
   html_li,
-#define TAG_P          26
+#define TAG_P          27
   html_p,
-#define TAG_SCRIPT     27
-  html_script, 
-#define TAG_SELECT     28
+#define TAG_SCRIPT     28
+  html_script,
+#define TAG_SELECT     29
   html_select,
-#define TAG_STYLE      29
+#define TAG_STYLE      30
   html_style,
-#define TAG_TR         30
+#define TAG_TR         31
   html_tr,
-#define TAG_U          31
+#define TAG_U          32
   html_u,
-#define TAG_LAST       32
+#define TAG_LAST       33
   last,
 };
 
@@ -430,6 +432,9 @@ parse_tag(void)
     break;
   case TAG_GR2:
     htmlparser_graphics(2);
+    break;
+  case TAG_DGR:
+    htmlparser_graphics(3);
     break;
   case TAG_HOME:
   case TAG_SLASHHOME:

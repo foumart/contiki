@@ -67,7 +67,8 @@
 char *itoa(int value, char *str, int base);
 
 #ifdef __APPLE2__
-/* <gr> is 1 (full lo-res), <gr2> is 2 (mixed). 0 means the page stays text. */
+/* <gr> is 1 (full lo-res), <gr2> is 2 (mixed), <dgr> is 3 (double lo-res).
+   0 means the page stays text. gr_showing holds the mode on screen. */
 static unsigned char gr_pending;
 static unsigned char gr_showing;
 static unsigned char gr_armed;
@@ -85,9 +86,14 @@ static void
 gr_leave(void)
 {
   if(gr_showing) {
+    if(gr_showing == 3) {
+      GR_SOFT(0xC05F); /* AN3 on: double resolution off */
+    }
     GR_SOFT(0xC051); /* TXTSET */
 #ifdef WITH_80COL
     videomode(VIDEOMODE_80COL);
+#else /* WITH_80COL */
+    GR_SOFT(0xC00C); /* 80COL off */
 #endif /* WITH_80COL */
     gr_showing = 0;
   }
@@ -102,24 +108,32 @@ gr_enter(void)
 
   mode = gr_pending;
   gr_pending = 0;
-  if(mode != 1 && mode != 2) {
+  if(mode < 1 || mode > 3) {
     return;
   }
   GR_SOFT(0xC010); /* clear the keyboard strobe */
   GR_SOFT(0xC054); /* page 1 */
   GR_SOFT(0xC056); /* lo-res, not hi-res */
+  if(mode == 3) {
+    /* Double lo-res: 80-column video with AN3 off. On a IIc, $C05E only
+       reaches AN3 while IOUDIS is on; the IIe ignores $C07E. */
+    GR_SOFT(0xC07E);
+    GR_SOFT(0xC00D); /* 80COL on */
+    GR_SOFT(0xC05E); /* AN3 off: double resolution on */
+  } else {
 #ifdef WITH_80COL
-  /* Lo-res is the 40-column page in main memory. Drop 80-column video
-     or the picture is read from the wrong half of the screen. */
-  GR_SOFT(0xC00C);
+    /* Lo-res is the 40-column page in main memory. Drop 80-column video
+       or the picture is read from the wrong half of the screen. */
+    GR_SOFT(0xC00C);
 #endif /* WITH_80COL */
+  }
   if(mode == 2) {
     GR_SOFT(0xC053); /* mixed: bottom four rows stay text */
   } else {
     GR_SOFT(0xC052); /* full graphics */
   }
   GR_SOFT(0xC050); /* TXTCLR */
-  gr_showing = 1;
+  gr_showing = mode;
   gr_armed = 0;
   etimer_set(&gr_timer, CLOCK_SECOND / 8);
 }
@@ -158,8 +172,13 @@ void
 htmlparser_graphics(unsigned char mode)
 {
 #ifdef __APPLE2__
-  if(mode == 1 || mode == 2) {
+  if(mode >= 1 && mode <= 3) {
     gr_pending = mode;
+  }
+  if(mode == 3) {
+    /* The picture is drawn from the page buffer without a window, and
+       its digits must not get word gaps. */
+    home_page = 1;
   }
 #else /* __APPLE2__ */
   (void)mode;
@@ -460,12 +479,79 @@ home_draw(void)
     }
   }
 }
+/* Write the page buffer to text page 1 as double lo-res. Even screen
+   columns live in aux memory and odd ones in main, both at the same
+   address. Aux colors are main colors rotated one bit, which leaves
+   black ($0) and white ($F) unchanged. Only the 40 visible bytes of each
+   row are written so the screen holes stay intact. */
+static unsigned char dgr_auxrow[40];
+
+static unsigned char
+dgr_hex(unsigned char c)
+{
+  if(c >= '0' && c <= '9') {
+    return c - '0';
+  }
+  c |= 0x20;
+  if(c >= 'a' && c <= 'f') {
+    return c - 'a' + 10;
+  }
+  return 0x0f;
+}
+
+static void
+dgr_draw(void)
+{
+  /* Two bits per cell, bit 1 top and bit 0 bottom, to a lo-res byte. */
+  static const unsigned char cell[4] = {0x00, 0xf0, 0x0f, 0xff};
+  static unsigned char *row;
+  static char *line;
+  static unsigned char y, i, v, store;
+
+  /* With 80STORE on, PAGE2 picks aux memory for $400-$7FF. */
+  store = *(volatile uint8_t *)0xC018 & 0x80;
+  GR_SOFT(0xC001); /* 80STORE on */
+  for(y = 0; y < 24; ++y) {
+    row = (unsigned char *)(0x400 + ((y & 7) << 7) + (y >> 3) * 40);
+    line = (y < WWW_CONF_WEBPAGE_HEIGHT)
+      ? webpage + (unsigned short)y * WWW_CONF_WEBPAGE_WIDTH : NULL;
+    for(i = 0; i < 40; ++i) {
+      v = 0x0f;
+      if(line != NULL) {
+	if(line[i] == 0) {
+	  line = NULL;
+	} else {
+	  v = dgr_hex((unsigned char)line[i]);
+	}
+      }
+      dgr_auxrow[i] = cell[v >> 2];
+      row[i] = cell[v & 3];
+    }
+    /* A mouse interrupt must not draw into aux while PAGE2 is on. */
+    __asm__("php");
+    __asm__("sei");
+    GR_SOFT(0xC055);
+    for(i = 0; i < 40; ++i) {
+      row[i] = dgr_auxrow[i];
+    }
+    GR_SOFT(0xC054);
+    __asm__("plp");
+  }
+  if(!store) {
+    GR_SOFT(0xC000); /* 80STORE off */
+  }
+}
 #endif /* __APPLE2__ */
 /*-----------------------------------------------------------------------------------*/
 static void
 end_page(char *status, void *focus)
 {
 #ifdef __APPLE2__
+  if(gr_pending == 3) {
+    dgr_draw();
+    gr_enter();
+    return;
+  }
   if(home_page) {
     home_draw();
     if(gr_pending) {
