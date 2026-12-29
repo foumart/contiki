@@ -285,7 +285,9 @@ static struct ctk_label webpagelabel =
   {CTK_LABEL(0, 3, WWW_CONF_WEBPAGE_WIDTH,
 	     WWW_CONF_WEBPAGE_HEIGHT, webpage)};
 
+#ifdef WITH_PETSCII
 static char statustexturl[WWW_CONF_WEBPAGE_WIDTH];
+#endif /* WITH_PETSCII */
 static struct ctk_label statustext =
   {CTK_LABEL(0, WWW_CONF_WEBPAGE_HEIGHT + 4,
 	     WWW_CONF_WEBPAGE_WIDTH, 1, "")};
@@ -381,12 +383,9 @@ static unsigned char newlines;
 static unsigned char wordgap = 1;
 
 static unsigned char count;
-static char receivingmsgs[4][23] = {
-  "Receiving web page ...",
-  "Receiving web page. ..",
-  "Receiving web page.. .",
-  "Receiving web page... "
-};
+/* A gap moves through the dots while data arrives. */
+#define RECEIVING_DOTS 18
+static char receivingmsg[] = "Receiving web page....";
 
 PROCESS(www_process, "Web browser");
 
@@ -434,6 +433,9 @@ add_pageattrib(unsigned size)
   char *ptr;
 
   if(pageattribptr + size > pageattribs + sizeof(pageattribs)) {
+    /* Let everything after this fail too: the inputs of a form that did
+       not fit have nothing to belong to. */
+    pageattribptr = pageattribs + sizeof(pageattribs);
     return NULL;
   }
   ptr = pageattribptr;
@@ -723,6 +725,10 @@ open_url(void)
   register char *urlptr;
   static uip_ipaddr_t addr;
 
+  /* Only one page loads at a time. A connection left over from the last
+     one can hold its slot for minutes, and there are just two. */
+  webclient_drop();
+
   /* Trim off any spaces in the end of the url. */
   urlptr = url + strlen(url);
   while(urlptr > url) {
@@ -794,7 +800,7 @@ open_url(void)
   /* The hostname we present in the hostname table, so we send out the
      initial GET request. */
   if(webclient_get(host, 80, file) == 0) {
-    show_statustext("Out of memory error");
+    show_statustext("Cannot connect");
   } else {
     show_statustext("Connecting...");
   }
@@ -1044,10 +1050,16 @@ PROCESS_THREAD(www_process, ev, data)
       CTK_WIDGET_FOCUS(&mainwindow, &stopbutton);
     } else if(ev == ctk_signal_hyperlink_hover) {
       if(CTK_WIDGET_TYPE((struct ctk_widget *)data) == CTK_WIDGET_HYPERLINK) {
+#ifdef WITH_PETSCII
 	strncpy(statustexturl, w->widget.hyperlink.url,
 		sizeof(statustexturl));
 	petsciiconv_topetscii(statustexturl, sizeof(statustexturl));
 	show_statustext(statustexturl);
+#else /* WITH_PETSCII */
+	/* No copy needed. The link stays in memory until the next page
+	   connects, which sets a new status text first. */
+	show_statustext(w->widget.hyperlink.url);
+#endif /* WITH_PETSCII */
       }
 #if UIP_UDP
     } else if(ev == resolv_event_found) {
@@ -1153,8 +1165,10 @@ webclient_datahandler(char *data, uint16_t len)
 {
   if(len > 0) {
     if(strstr(webclient_mimetype(), http_html + 1) != 0) {
+      receivingmsg[RECEIVING_DOTS + count] = '.';
       count = (count + 1) & 3;
-      show_statustext(receivingmsgs[count]);
+      receivingmsg[RECEIVING_DOTS + count] = ' ';
+      show_statustext(receivingmsg);
       htmlparser_parse(data, len);
       redraw_window();
     } else {

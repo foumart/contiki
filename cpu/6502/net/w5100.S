@@ -92,7 +92,8 @@ fixup:	.byte	fixup02-fixup01, fixup03-fixup02, fixup04-fixup03
 	.byte	fixup05-fixup04, fixup06-fixup05, fixup07-fixup06
 	.byte	fixup08-fixup07, fixup09-fixup08, fixup10-fixup09
 	.byte	fixup11-fixup10, fixup12-fixup11, fixup13-fixup12
-	.byte	fixup14-fixup13, fixup15-fixup14, fixup16-fixup15
+	.byte	fixup14-fixup13, fixup15-fixup14, fixupC1-fixup15
+	.byte	fixupC2-fixupC1, fixup16-fixupC2
 	.byte	fixup17-fixup16, fixup18-fixup17, fixup19-fixup18
 	.byte	fixup20-fixup19, fixup21-fixup20, fixup22-fixup21
 	.byte	fixup23-fixup22, fixup24-fixup23, fixup25-fixup24
@@ -236,11 +237,27 @@ poll:
 	; Socket 0 Command Register: = 0 ?
 	jsr set_addrcmdreg0
 fixup15:lda data
-	beq :++
+	bne no_data
+
+	; Socket 0 Status Register: = SOCK_CLOSED ?
+	; This is the second half of restarting the socket. The W5100 ignores
+	; a command while it is still busy with the previous one, so CLOSE
+	; and OPEN must be issued by different calls.
+	ldy #$03		; Socket Status Register
+	jsr set_addrsocket0
+fixupC1:lda data
+	bne :+
+	lda #$01		; OPEN
+	bne command		; Always
+
+	; Restart socket 0: The next poll finds it closed and opens it
+restart:lda #$10		; CLOSE
+command:jsr set_addrcmdreg0
+fixupC2:sta data
 
 	; No data available
-	lda #$00
-:	tax
+no_data:lda #$00
+	tax
 	sec
 	rts
 
@@ -249,7 +266,7 @@ fixup15:lda data
 	jsr set_addrsocket0
 fixup16:lda data		; Hibyte
 fixup17:ora data		; Lobyte
-	beq :--
+	beq no_data
 
 	; Process the incoming data
 	; -------------------------
@@ -290,19 +307,17 @@ fixup17:ora data		; Lobyte
 	cmp len
 	lda bufsize+1
 	sbc len+1
-	bcs :+
 
-	; Set data length = 0 and skip read
-	lda #$00
-	sta len
-	sta len+1
-	beq :++			; Always
+	; No frame is that long, so this is no packet size header: the read
+	; pointer is out of step with the packets, e.g. after the RX memory
+	; was overrun. It would stay so forever, thus restart socket 0.
+	bcc restart
 
 	; Read data
-:	jsr mov_data
+	jsr mov_data
 
 	; Set parameters for common code
-:	lda #$40		; RECV
+	lda #$40		; RECV
 	ldy #$28		; Socket 0 RX Read Pointer Register
 
 	; Advance pointer register
@@ -344,20 +359,29 @@ send:
 	ldx #$01		; Write
 	jsr set_parameters
 
+	; Sending a frame takes a millisecond or two. Give up after some
+	; 10 milliseconds: drop the frame and restart socket 0.
+	lda #$00
+	sta tmp
+:	dec tmp
+	bne :+
+	jmp restart
+:
+
 	; Wait for completion of previous command
 	; Socket 0 Command Register: = 0 ?
-:	jsr set_addrcmdreg0
+	jsr set_addrcmdreg0
 fixup21:lda data
-	bne :-
+	bne :--
 
 	; Socket 0 TX Free Size Register: < length ?
-:	ldy #$20		; Socket TX Free Size Register
+	ldy #$20		; Socket TX Free Size Register
 	jsr set_addrsocket0
 fixup22:lda data		; Hibyte
 fixup23:ldx data		; Lobyte
 	cpx len
 	sbc len+1
-	bcc :-
+	bcc :--
 
 	; Send the data
 	; -------------

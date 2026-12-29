@@ -129,6 +129,18 @@ webclient_close(void)
   s.state = WEBCLIENT_STATE_CLOSE;
 }
 /*-----------------------------------------------------------------------------------*/
+void
+webclient_drop(void)
+{
+  register struct uip_conn *conn;
+
+  for(conn = uip_conns; conn < &uip_conns[UIP_CONNS]; ++conn) {
+    if(conn->appstate.p == PROCESS_CURRENT()) {
+      conn->tcpstateflags = UIP_CLOSED;
+    }
+  }
+}
+/*-----------------------------------------------------------------------------------*/
 unsigned char
 webclient_get(const char *host, uint16_t port, const char *file)
 {
@@ -486,7 +498,9 @@ webclient_appcall(void *state)
     }
     switch(s.httpflag) {
     case HTTPFLAG_HTTPS:
-      /* Send some info to the user. */
+      /* Send some info to the user. It is text, whatever type the
+	 redirect itself had. */
+      strcpy(s.mimetype, http_html);
       webclient_datahandler((char *)http_redirect, sizeof(http_redirect) - 1);
       webclient_datahandler(s.file, strlen(s.file));
       webclient_datahandler((char *)http_crnl, sizeof(http_crnl) - 1);

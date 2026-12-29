@@ -516,18 +516,17 @@ parse_tag(void)
     break;
 #if WWW_CONF_FORMS
   case TAG_FORM:
+    PRINTF(("Form tag\n"));
+    switch_majorstate(MAJORSTATE_FORM);
     /* First check if we are called at the end of a form tag. If
-       so, we should propagate the form action. */
-    if(s.tagattr[0] == 0 && s.formaction[0] != 0) {
+       so, we should propagate the form action. The form must be made
+       even without an action, as its inputs get linked to it. */
+    if(s.tagattr[0] == 0) {
       htmlparser_form(s.formaction);
       init_input();
-    } else {
-      PRINTF(("Form tag\n"));
-      switch_majorstate(MAJORSTATE_FORM);
-      if(strncmp(s.tagattr, html_action, sizeof(html_action)) == 0) {
-        PRINTF(("Form action '%s'\n", s.tagattrparam));
-        strncpy(s.formaction, s.tagattrparam, WWW_CONF_MAX_FORMACTIONLEN - 1);
-      }
+    } else if(strncmp(s.tagattr, html_action, sizeof(html_action)) == 0) {
+      PRINTF(("Form action '%s'\n", s.tagattrparam));
+      strncpy(s.formaction, s.tagattrparam, WWW_CONF_MAX_FORMACTIONLEN - 1);
     }
     break;
   case TAG_SLASHFORM:

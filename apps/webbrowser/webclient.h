@@ -54,6 +54,10 @@ void webclient_init(void);
 unsigned char webclient_get(const char *host, uint16_t port, const char *file);
 void webclient_close(void);
 
+/* Forget all connections of the calling process at once, whatever state
+   they are in. The server gets a reset if it sends anything more. */
+void webclient_drop(void);
+
 void webclient_appcall(void *state);
 /*DISPATCHER_UIPCALL(webclient_appcall, state);*/
 
