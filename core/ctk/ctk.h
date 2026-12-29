@@ -765,6 +765,15 @@ CCIF void ctk_widget_add(struct ctk_window *window,
 CCIF void ctk_widget_redraw(struct ctk_widget *w);
 
 /**
+ * Direct keyboard input to a text entry widget.
+ *
+ * \param widg A pointer to the text entry widget.
+ */
+#define CTK_WIDGET_EDIT(widg) \
+ ctk_widget_edit((struct ctk_widget *)(widg))
+CCIF void ctk_widget_edit(struct ctk_widget *w);
+
+/**
  * Obtain the type of a widget.
  *
  * \param w The widget.

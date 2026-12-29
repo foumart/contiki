@@ -42,6 +42,9 @@
 #include "lib/petsciiconv.h"
 #include "sys/arg.h"
 #include "sys/log.h"
+#ifdef WWW_CONF_HOMEPAGE_FILE
+#include "cfs/cfs.h"
+#endif /* WWW_CONF_HOMEPAGE_FILE */
 #ifdef __APPLE2__
 #include <apple2.h>
 #include <conio.h>
@@ -877,6 +880,9 @@ quit(void)
 PROCESS_THREAD(www_process, ev, data)
 {
   static struct ctk_widget *w;
+#ifdef WWW_CONF_HOMEPAGE_FILE
+  static int file;
+#endif /* WWW_CONF_HOMEPAGE_FILE */
 #if WWW_CONF_WITH_WGET
   static char *argptr;
 #endif /* WWW_CONF_WITH_WGET */
@@ -893,7 +899,17 @@ PROCESS_THREAD(www_process, ev, data)
 #ifdef WWW_CONF_HOMEPAGE
   strncpy(editurl, WWW_CONF_HOMEPAGE, sizeof(editurl));
 #endif /* WWW_CONF_HOMEPAGE */
-  CTK_WIDGET_FOCUS(&mainwindow, &urlentry);
+#ifdef WWW_CONF_HOMEPAGE_FILE
+  file = cfs_open(WWW_CONF_HOMEPAGE_FILE, CFS_READ);
+  if(file >= 0) {
+    cfs_read(file, editurl, WWW_CONF_MAX_URLLEN);
+    cfs_close(file);
+    /* The URL ends at the first space or line end. webpageptr is free
+       until a page loads. */
+    for(webpageptr = editurl; *webpageptr > ' '; ++webpageptr);
+    *webpageptr = 0;
+  }
+#endif /* WWW_CONF_HOMEPAGE_FILE */
 
 #if WWW_CONF_WITH_WGET || defined(WWW_CONF_WGET_EXEC)
 #if CTK_CONF_WINDOWS
@@ -907,6 +923,13 @@ PROCESS_THREAD(www_process, ev, data)
 #endif /* WWW_CONF_WITH_WGET || WWW_CONF_WGET_EXEC */
 
   ctk_window_open(&mainwindow);
+
+  if(*editurl != 0) {
+    /* Open the default URL as if "Go" had been clicked. */
+    process_post(&www_process, ctk_signal_widget_activate, &gobutton);
+  } else {
+    CTK_WIDGET_EDIT(&urlentry);
+  }
 
   while(1) {
 
@@ -1160,7 +1183,8 @@ webclient_datahandler(char *data, uint16_t len)
 
   if(data == NULL) {
     loading = 0;
-    end_page("Done", &urlentry);
+    /* No focus: keys must not reach the URL until it is clicked. */
+    end_page("Done", NULL);
   }
 }
 /*-----------------------------------------------------------------------------------*/

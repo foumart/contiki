@@ -57,6 +57,10 @@
 
 static unsigned char height, width;
 
+/* The text entry that takes the keys, or NULL. It is independent of the
+   focused widget, which follows the mouse pointer. */
+static struct ctk_widget *editing;
+
 static unsigned char mode;
 
 #if CTK_CONF_WINDOWS
@@ -188,6 +192,8 @@ static struct timer timer;
 static void
 textentry_input(ctk_arch_key_t c,
 		CC_REGISTER_ARG struct ctk_textentry *t);
+static void
+unfocus_widget(CC_REGISTER_ARG struct ctk_widget *w);
 
 #if CTK_CONF_MENUS
 /*---------------------------------------------------------------------------*/
@@ -405,6 +411,10 @@ ctk_window_close(struct ctk_window *w)
   if(w == NULL) {
     return;
   }
+
+  if(editing != NULL && editing->window == w) {
+    ctk_widget_edit(NULL);
+  }
   
   /* Check if the window to be closed is the first window on the list. */
   if(w == windows) {
@@ -484,6 +494,16 @@ make_windowbuttons(CC_REGISTER_ARG struct ctk_window *window)
 void
 ctk_window_clear(struct ctk_window *w)
 {
+  /* The widget may be about to go away, so it is not redrawn. */
+  if(editing != NULL
+#if CTK_CONF_WINDOWS
+     && editing->window == w
+#endif /* CTK_CONF_WINDOWS */
+     ) {
+    editing->widget.textentry.state = CTK_TEXTENTRY_NORMAL;
+    editing = NULL;
+  }
+
   w->active = w->inactive = w->focused = NULL;
   
 #if CTK_CONF_WINDOWS
@@ -1128,6 +1148,31 @@ switch_menu_item(unsigned char updown)
 }
 #endif /* CTK_CONF_MENUS */
 /*---------------------------------------------------------------------------*/
+/**
+ * Directs keyboard input to a text entry widget.
+ *
+ * The text entry keeps the input, wherever the mouse pointer moves, until
+ * the user leaves it with a key or clicks elsewhere, or until its window
+ * is cleared.
+ *
+ * \param w The text entry widget, or NULL to end text input.
+ */
+/*---------------------------------------------------------------------------*/
+void
+ctk_widget_edit(CC_REGISTER_ARG struct ctk_widget *w)
+{
+  if(editing != NULL) {
+    editing->widget.textentry.state = CTK_TEXTENTRY_NORMAL;
+    add_redrawwidget(editing);
+  }
+  editing = w;
+  if(w != NULL) {
+    w->widget.textentry.state = CTK_TEXTENTRY_EDIT;
+    textentry_input(0, (struct ctk_textentry *)w);
+    add_redrawwidget(w);
+  }
+}
+/*---------------------------------------------------------------------------*/
 static unsigned char
 activate(CC_REGISTER_ARG struct ctk_widget *w)
 {
@@ -1159,15 +1204,12 @@ activate(CC_REGISTER_ARG struct ctk_widget *w)
   } else if(w->type == CTK_WIDGET_HYPERLINK) {
     process_post(PROCESS_BROADCAST, ctk_signal_hyperlink_activate, w);
   } else if(w->type == CTK_WIDGET_TEXTENTRY) {
-    if(w->widget.textentry.state == CTK_TEXTENTRY_NORMAL) {
-      w->widget.textentry.state = CTK_TEXTENTRY_EDIT;
-      textentry_input(0, (struct ctk_textentry *)w);
+    if(w != editing) {
+      ctk_widget_edit(w);
     } else {
-      w->widget.textentry.state = CTK_TEXTENTRY_NORMAL;
+      ctk_widget_edit(NULL);
       process_post(w->window->owner, ctk_signal_widget_activate, w);
     }
-    add_redrawwidget(w);
-    return REDRAW_WIDGETS;
   } else {
     process_post(w->window->owner, ctk_signal_widget_activate, w);
   }
@@ -1184,6 +1226,18 @@ ctk_textentry_input_null(ctk_arch_key_t c, struct ctk_textentry *t)
   return 0;
 }
 #endif /* SDCC */
+/*---------------------------------------------------------------------------*/
+/* End text input and move the focus on from the text entry, even if the
+   mouse pointer has focused some other widget meanwhile. */
+static void
+leave_textentry(CC_REGISTER_ARG struct ctk_textentry *t,
+		unsigned char direction)
+{
+  ctk_widget_edit(NULL);
+  unfocus_widget(t->window->focused);
+  t->window->focused = (struct ctk_widget *)t;
+  switch_focus_widget(direction);
+}
 /*---------------------------------------------------------------------------*/
 static void
 textentry_input(ctk_arch_key_t c, CC_REGISTER_ARG struct ctk_textentry *t)
@@ -1228,16 +1282,12 @@ textentry_input(ctk_arch_key_t c, CC_REGISTER_ARG struct ctk_textentry *t)
     
   case CH_ENTER:
     activate((struct ctk_widget *)t);
-    switch_focus_widget(DOWN);
-    break;
-    
+    /* FALLTHROUGH */
   case CTK_CONF_WIDGETDOWN_KEY:
-    t->state = CTK_TEXTENTRY_NORMAL;
-    switch_focus_widget(DOWN);
+    leave_textentry(t, DOWN);
     break;
   case CTK_CONF_WIDGETUP_KEY:
-    t->state = CTK_TEXTENTRY_NORMAL;
-    switch_focus_widget(UP);
+    leave_textentry(t, UP);
     break;
     
   default:
@@ -1354,10 +1404,6 @@ unfocus_widget(CC_REGISTER_ARG struct ctk_widget *w)
   if(w != NULL) {
     redraw |= REDRAW_WIDGETS;
     add_redrawwidget(w);
-    if(CTK_WIDGET_TYPE(w) == CTK_WIDGET_TEXTENTRY) {
-      ((struct ctk_textentry *)w)->state =
-	CTK_TEXTENTRY_NORMAL;
-    }
     w->window->focused = NULL;
   }
 }
@@ -1671,7 +1717,10 @@ PROCESS_THREAD(ctk_process, ev, data)
 		      unfocus_widget(window->focused);
 		    }
 		    redraw |= REDRAW_WIDGETS;
-		    if(widget != NULL) {
+		    /* Text entries take a click, so that pointing at one
+		       does not direct keys to it. */
+		    if(widget != NULL &&
+		       widget->type != CTK_WIDGET_TEXTENTRY) {
 		      select_widget(widget);
 		    }
 		  }
@@ -1679,9 +1728,14 @@ PROCESS_THREAD(ctk_process, ev, data)
 		  if(mouse_button_changed) {
 		    process_post(window->owner, ctk_signal_pointer_button,
 				 (process_data_t)(size_t)mouse_button);
-		    if(mouse_clicked && widget != NULL) {
-		      select_widget(widget);
-		      redraw |= activate(widget);
+		    /* A click outside of the text entry being edited ends
+		       the text input. */
+		    if(mouse_clicked && widget != editing) {
+		      ctk_widget_edit(NULL);
+		      if(widget != NULL) {
+			select_widget(widget);
+			redraw |= activate(widget);
+		      }
 		    }
 		  }
 #if CTK_CONF_WINDOWS
@@ -1729,11 +1783,13 @@ PROCESS_THREAD(ctk_process, ev, data)
 
 	  widget = window->focused;
 	  
-	  if(widget != NULL &&
-	     widget->type == CTK_WIDGET_TEXTENTRY &&
-	     widget->widget.textentry.state == CTK_TEXTENTRY_EDIT) {
-	    textentry_input(c, (struct ctk_textentry *)widget);
-	    add_redrawwidget(widget);
+	  if(editing != NULL
+#if CTK_CONF_WINDOWS
+	     && editing->window == window
+#endif /* CTK_CONF_WINDOWS */
+	     ) {
+	    add_redrawwidget(editing);
+	    textentry_input(c, (struct ctk_textentry *)editing);
 #if CTK_CONF_MENUS
 	  } else if(menus.open != NULL) {
 	    redraw |= menus_input(c);
@@ -1776,12 +1832,8 @@ PROCESS_THREAD(ctk_process, ev, data)
 	      } else {
 		if(widget != NULL &&
 		   widget->type == CTK_WIDGET_TEXTENTRY) {
-		  if(widget->widget.textentry.state == CTK_TEXTENTRY_NORMAL) {
-		    widget->widget.textentry.state = CTK_TEXTENTRY_EDIT;
-		    textentry_input(0, (struct ctk_textentry *)widget);
-		  }
+		  ctk_widget_edit(widget);
 		  textentry_input(c, (struct ctk_textentry *)widget);
-		  add_redrawwidget(widget);
 		} else {
 		  unfocus_widget(window->focused);
 		  process_post_synch(window->owner, ctk_signal_keypress,

@@ -56,6 +56,19 @@
 #endif
 #define IRC_CONF_HEIGHT 23
 
+/* The uIP defaults (20, 10 and 8) take over 250 bytes that no program here
+   needs. At most one port is listened on; UDP is for DNS and DHCP. The ARP
+   table holds hosts on the local network, mostly just the router. */
+#ifndef UIP_CONF_MAX_LISTENPORTS
+#define UIP_CONF_MAX_LISTENPORTS 2
+#endif
+#ifndef UIP_CONF_UDP_CONNS
+#define UIP_CONF_UDP_CONNS 2
+#endif
+#ifndef UIP_CONF_ARPTAB_SIZE
+#define UIP_CONF_ARPTAB_SIZE 4
+#endif
+
 #ifndef TELNETD_CONF_MAX_IDLE_TIME
 #define TELNETD_CONF_MAX_IDLE_TIME 300
 #endif
@@ -68,5 +81,7 @@
 #define WWW_CONF_WEBPAGE_HEIGHT 19
 #define WWW_CONF_HISTORY_SIZE    4
 #define WWW_CONF_WGET_EXEC(url) exec("wget", url)
+/* Text file with the URL to open at startup. It may be missing. */
+#define WWW_CONF_HOMEPAGE_FILE  "homepage.cfg"
 
 #endif /* CONTIKI_CONF_H_ */
