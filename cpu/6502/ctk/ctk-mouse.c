@@ -42,6 +42,16 @@
 
 #if CTK_CONF_MOUSE_SUPPORT
 
+#ifdef MOUSE_CONF_CALLBACKS
+extern const struct mouse_callbacks MOUSE_CONF_CALLBACKS;
+#else /* MOUSE_CONF_CALLBACKS */
+#define MOUSE_CONF_CALLBACKS mouse_def_callbacks
+#endif /* MOUSE_CONF_CALLBACKS */
+
+#ifdef MOUSE_CONF_XMAX
+static const struct mouse_box box = {0, 0, MOUSE_CONF_XMAX, MOUSE_CONF_YMAX};
+#endif /* MOUSE_CONF_XMAX */
+
 static struct mouse_pos pos;
 static uint8_t okay;
 
@@ -51,7 +61,7 @@ ctk_mouse_init(void)
 {
 #ifdef STATIC_MOUSE
 
-  okay = mouse_install(&mouse_def_callbacks, &STATIC_MOUSE) == MOUSE_ERR_OK;
+  okay = mouse_install(&MOUSE_CONF_CALLBACKS, &STATIC_MOUSE) == MOUSE_ERR_OK;
   if(okay) {
     atexit((void (*)(void))mouse_uninstall);
   }
@@ -65,7 +75,7 @@ ctk_mouse_init(void)
   if(okay) {
     okay = mod_load(&module_control) == MLOAD_OK;
     if(okay) {
-      okay = mouse_install(&mouse_def_callbacks, module_control.module) == MOUSE_ERR_OK;
+      okay = mouse_install(&MOUSE_CONF_CALLBACKS, module_control.module) == MOUSE_ERR_OK;
       if(okay) {
         atexit((void (*)(void))mouse_uninstall);
       } else {
@@ -76,6 +86,13 @@ ctk_mouse_init(void)
   }
 
 #endif /* STATIC_MOUSE */
+
+#ifdef MOUSE_CONF_XMAX
+  if(okay) {
+    mouse_setbox(&box);
+    mouse_move(MOUSE_CONF_XMAX / 2, MOUSE_CONF_YMAX / 2);
+  }
+#endif /* MOUSE_CONF_XMAX */
 }
 /*-----------------------------------------------------------------------------------*/
 unsigned short

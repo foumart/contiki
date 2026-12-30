@@ -1,1 +1,1 @@
-http_user_agent_fields "Connection: close\r\nUser-Agent: Contiki/3.x (MouseText GR DGR)\r\n\r\n"
+http_user_agent_fields "Connection: close\r\nUser-Agent: Contiki/3.x (MouseText GR DGR 80COL)\r\n\r\n"

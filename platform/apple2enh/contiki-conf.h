@@ -42,12 +42,18 @@
 #define CTK_CONF_WIDGETUP_KEY     0x01  /* Ctrl-A */
 #define CTK_CONF_WIDGETDOWN_KEY   '\t'  /* Tab or Ctrl-I */
 
+/* The mouse range. The cc65 default of 280 x 192 makes the pointer race over
+   the screen, so use 28 x 40 counts for each 40-column cell. The callbacks
+   in lib/mouse-cursor.S draw the pointer and have to match. */
+#define MOUSE_CONF_XMAX      1119
+#define MOUSE_CONF_YMAX      959
+#define MOUSE_CONF_CALLBACKS mouse_wide_callbacks
 #if WITH_80COL
-#define MOUSE_CONF_XTOC(x) ((x) * 2 / 7)
+#define MOUSE_CONF_XTOC(x) ((x) / 14)
 #else
-#define MOUSE_CONF_XTOC(x) ((x) / 7)
+#define MOUSE_CONF_XTOC(x) ((x) / 28)
 #endif
-#define MOUSE_CONF_YTOC(y) ((y) / 8)
+#define MOUSE_CONF_YTOC(y) ((y) / 40)
 
 #if WITH_80COL
 #define IRC_CONF_WIDTH  80
