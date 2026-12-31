@@ -209,39 +209,41 @@ static const char *tags[] = {
   html_form,
 #define TAG_GR         16
   html_gr,
-#define TAG_GR2        17
+#define TAG_GR16       17
+  html_gr16,
+#define TAG_GR2        18
   html_gr2,
-#define TAG_H1         18
+#define TAG_H1         19
   html_h1,
-#define TAG_H2         19
+#define TAG_H2         20
   html_h2,
-#define TAG_H3         20
+#define TAG_H3         21
   html_h3,
-#define TAG_H4         21
+#define TAG_H4         22
   html_h4,
-#define TAG_HOME       22
+#define TAG_HOME       23
   html_home,
-#define TAG_I          23
+#define TAG_I          24
   html_i,
-#define TAG_IMG        24
+#define TAG_IMG        25
   html_img,
-#define TAG_INPUT      25
+#define TAG_INPUT      26
   html_input,
-#define TAG_LI         26
+#define TAG_LI         27
   html_li,
-#define TAG_P          27
+#define TAG_P          28
   html_p,
-#define TAG_SCRIPT     28
+#define TAG_SCRIPT     29
   html_script,
-#define TAG_SELECT     29
+#define TAG_SELECT     30
   html_select,
-#define TAG_STYLE      30
+#define TAG_STYLE      31
   html_style,
-#define TAG_TR         31
+#define TAG_TR         32
   html_tr,
-#define TAG_U          32
+#define TAG_U          33
   html_u,
-#define TAG_LAST       33
+#define TAG_LAST       34
   last,
 };
 
@@ -316,10 +318,10 @@ switch_majorstate(unsigned char newstate)
 static void
 add_char(unsigned char c)
 {
-  /* <u> is MouseText ($40-$5F with the alternate set). <i> is inverse.
-     A-Z are drawn from $60-$7F so they stay letters while that set is on. */
+  /* <u> is MouseText ($40-$5F with the alternate set). <i> is inverse
+     capitals, digits and punctuation; lowercase letters stay normal. */
   if(s.style == 3) {
-    /* <dgr> data: any byte is a pair of colored blocks. */
+    /* <dgr> and <gr16> data: any byte is a pair of colored blocks. */
   } else if(s.style == 2 && c >= 0x40 && c <= 0x5f) {
     c = 0xc0 | (c & 0x1f);
   } else if(s.style == 1 && c < 0x60) {
@@ -434,6 +436,10 @@ parse_tag(void)
     break;
   case TAG_GR2:
     htmlparser_graphics(2);
+    break;
+  case TAG_GR16:
+    s.style = 3;
+    htmlparser_graphics(4);
     break;
   case TAG_DGR:
     s.style = 3;

@@ -73,7 +73,8 @@
 char *itoa(int value, char *str, int base);
 
 #ifdef __APPLE2__
-/* <gr> is 1 (full lo-res), <gr2> is 2 (mixed), <dgr> is 3 (double lo-res).
+/* <gr> is 1 (full lo-res), <gr2> is 2 (mixed), <dgr> is 3 (double lo-res),
+   <gr16> is 4 (full lo-res, rows of 40 raw bytes).
    0 means the page stays text. gr_showing holds the mode on screen. */
 static unsigned char gr_pending;
 static unsigned char gr_showing;
@@ -90,6 +91,10 @@ static void gr_enter(void);
 static unsigned char gr_poll(void);
 static void redraw_window(void);
 static void dgr_draw(void);
+#ifndef WITH_80COL
+static unsigned char dgr_color;
+static unsigned char dgr_first;
+#endif /* WITH_80COL */
 
 /* The pointer saves the screen byte under it and puts it back when it
    moves, so it is hidden while anything is written to the screen. */
@@ -148,7 +153,7 @@ gr_enter(void)
 
   mode = gr_pending;
   gr_pending = 0;
-  if(mode < 1 || mode > 3) {
+  if(mode < 1 || mode > 4) {
     return;
   }
   gr_silence();
@@ -221,16 +226,29 @@ void
 htmlparser_graphics(unsigned char mode)
 {
 #ifdef __APPLE2__
-  if(mode >= 1 && mode <= 3) {
+#ifndef WITH_80COL
+  unsigned char color;
+
+  /* <gr> right before <dgr> announces 16 colors. */
+  color = gr_pending == 1;
+#endif /* WITH_80COL */
+  if(mode >= 1 && mode <= 4) {
     gr_pending = mode;
   }
-  if(mode == 3 && !gr_showing) {
+  if(mode >= 3 && !gr_showing) {
     /* The picture is drawn from the page buffer without a window, and
        its digits must not get word gaps. Show it now and fill in rows
        as they arrive. */
     home_page = 1;
     gr_silence();
+#ifndef WITH_80COL
+    dgr_color = 0;
+    dgr_first = 0;
+#endif /* WITH_80COL */
     dgr_draw();
+#ifndef WITH_80COL
+    dgr_color = color;
+#endif /* WITH_80COL */
     gr_enter();
   }
 #else /* __APPLE2__ */
@@ -555,7 +573,11 @@ static unsigned char dgr_pass;
    to aux. A 0 byte or a non-hex character is white.
    16 colors, a full line of 80 bytes: each is the screen byte of one
    column (low nibble top block, high nibble bottom) xor $55. The page
-   has the even columns in aux color order already. */
+   has the even columns in aux color order already. The 40-column browser
+   gets the same bytes as two lines of 40: dgr_color is set, and dgr_first
+   is 0 for the left half of the row and 20 for the right half.
+   <gr16>, 40 bytes: each is the screen byte of one lo-res column, xor $55.
+   Only main memory is shown then; what pass 1 leaves in aux is not seen. */
 static void
 dgr_rows(unsigned char y, unsigned char last)
 {
@@ -590,7 +612,11 @@ dgr_rows(unsigned char y, unsigned char last)
     __asm__("sei");
     __asm__("stz %v", dgr_pass);
   pass:
+#ifdef WITH_80COL
     __asm__("ldy #0");
+#else /* WITH_80COL */
+    __asm__("ldy %v", dgr_first);
+#endif /* WITH_80COL */
   next:
 #ifdef WITH_80COL
     __asm__("lda %v+79", webpage);
@@ -603,12 +629,34 @@ dgr_rows(unsigned char y, unsigned char last)
   even:
     __asm__("tax");
     __asm__("lda %v,x", webpage);
+  raw:
     __asm__("eor #$55");
     __asm__("bra %g", store_cell);
-  digit:
+#else /* WITH_80COL */
+    __asm__("lda %v", dgr_color);
+    __asm__("beq %g", digit);
+    __asm__("tya");
+    __asm__("asl a");
+    __asm__("cpy #20");
+    __asm__("bcc %g", left);
+    __asm__("sbc #40");
+  left:
+    __asm__("ldx %v", dgr_pass);
+    __asm__("bne %g", even);
+    __asm__("inc a");
+  even:
+    __asm__("tax");
+    __asm__("lda %v,x", webpage);
+  raw:
+    __asm__("eor #$55");
+    __asm__("bra %g", store_cell);
 #endif /* WITH_80COL */
+  digit:
     __asm__("lda %v,y", webpage);
     __asm__("beq %g", white);
+    __asm__("ldx %v", gr_showing);
+    __asm__("cpx #4");       /* <gr16>: the screen byte itself */
+    __asm__("beq %g", raw);
     __asm__("ora #$20");     /* A-F to a-f; digits stay */
     __asm__("sec");
     __asm__("sbc #$30");     /* '0'..'9' to 0..9 */
@@ -630,13 +678,21 @@ dgr_rows(unsigned char y, unsigned char last)
     __asm__("and #3");
     __asm__("tax");
     __asm__("lda %v,x", dgr_cell);
-#ifdef WITH_80COL
   store_cell:
-#endif /* WITH_80COL */
     __asm__("sta (ptr1),y");
     __asm__("iny");
+#ifndef WITH_80COL
+    __asm__("lda %v", dgr_color);
+    __asm__("beq %g", full);
+    __asm__("cpy #20");      /* the left half ends here */
+    __asm__("beq %g", half);
+  full:
+#endif /* WITH_80COL */
     __asm__("cpy #40");
     __asm__("bne %g", next);
+#ifndef WITH_80COL
+  half:
+#endif /* WITH_80COL */
     __asm__("lda %v", dgr_pass);
     __asm__("bne %g", done);
     __asm__("inc %v", dgr_pass);
@@ -665,7 +721,19 @@ dgr_draw(void)
 static void
 dgr_row_done(unsigned char y)
 {
-  if(gr_showing == 3) {
+  if(gr_showing >= 3) {
+#ifndef WITH_80COL
+    dgr_first = 0;
+    if(dgr_color) {
+      if(y & 1) {
+	dgr_first = 20;
+      }
+      y >>= 1;
+      if(webpage[WWW_CONF_WEBPAGE_WIDTH - 1] == 0) {
+	y = 24; /* not a whole line: nothing to draw */
+      }
+    }
+#endif /* WITH_80COL */
     if(y < 24) {
       GR_MOUSE_HIDE();
       dgr_rows(y, y + 1);
@@ -681,7 +749,7 @@ static void
 end_page(char *status, void *focus)
 {
 #ifdef __APPLE2__
-  if(gr_showing == 3) {
+  if(gr_showing >= 3) {
     /* Picks up the last row, which may not have ended with a newline. */
     dgr_row_done(y);
     return;
@@ -1329,6 +1397,12 @@ htmlparser_newline(void)
   char *wptr;
 #endif /* WITH_PETSCII */
 
+#if defined(__APPLE2__) && !defined(WITH_80COL)
+  /* A full <gr16> row has already ended the line, so its <br> is spare. */
+  if(gr_showing == 4 && x == 0) {
+    return;
+  }
+#endif /* __APPLE2__ && !WITH_80COL */
   if(++newlines > 2) {
     return;
   }
@@ -1356,7 +1430,12 @@ htmlparser_newline(void)
 #endif /* WITH_PETSCII */
 
 #ifdef __APPLE2__
-  if(y == (gr_showing == 3 ? 24 : WWW_CONF_WEBPAGE_HEIGHT)) {
+#ifdef WITH_80COL
+  if(y == (gr_showing >= 3 ? 24 : WWW_CONF_WEBPAGE_HEIGHT)) {
+#else /* WITH_80COL */
+  /* A row of a color picture is two lines. */
+  if(y == (gr_showing >= 3 ? (dgr_color ? 48 : 24) : WWW_CONF_WEBPAGE_HEIGHT)) {
+#endif /* WITH_80COL */
 #else /* __APPLE2__ */
   if(y == WWW_CONF_WEBPAGE_HEIGHT) {
 #endif /* __APPLE2__ */

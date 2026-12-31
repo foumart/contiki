@@ -1,13 +1,39 @@
 #!/usr/bin/env python3
 """Turn a picture into a double lo-res page for the web browser.
 
-   python pic2dgr.py picture index.php [title] [gamma]
+   python pic2dgr.py picture index.php [title] [gamma] [preview.png]
+                     [--dither N] [--strength N] [--saturation X]
+                     [--contrast X] [--hue X] [--skip N,N] [--b2d [EXE] [--palette N]]
+                     [--cells] [--gr]
 
 The page is a PHP file with two versions of the picture. A browser that
 sends DGR16 in its user agent gets 16 colors and all 48 rows. An older one
-gets black and white, 38 rows. gamma below 1 brightens the middle tones
-(default 0.8). A fifth argument names a file for a preview of the 16-color
-version. Needs Pillow.
+gets black and white, 38 rows. preview.png shows the 16-color version.
+
+Settings of the 16-color picture:
+  gamma         below 1 brightens the middle tones (0.8; 1 with --b2d)
+  --dither      1 Floyd-Steinberg, 2 Jarvis, 3 Stucki, 4 Atkinson (default),
+                5 Burkes, 6 Sierra, 7 Sierra Two, 8 Sierra Lite
+  --strength    how much of the dither: 0 none, 50 halfway, 100 all (default)
+  --saturation  above 1 for stronger colors, 0 for gray (1)
+  --contrast    above 1 for more contrast (1)
+  --hue         how much the color counts against the brightness when the
+                nearest of the 16 colors is picked (1.5). Not with --b2d.
+  --skip        colors to leave out, such as 1,3,9,11 for no red or pink. Not
+                with --b2d. 0 black, 1 red, 2 dark blue, 3 purple, 4 dark
+                green, 5 and 10 gray, 6 medium blue, 7 light blue, 8 brown
+                (olive), 9 orange, 11 pink, 12 green, 13 yellow, 14 aqua,
+                15 white
+
+--b2d lets Bill Buckels' bmp2dhr pick the colors, with --palette 0 to 16
+(default 5 tohgr) and one more dither, 9 Buckels. Use the b2d.exe of
+bmp2dhr; the one that comes with buckshot shows half of the picture.
+
+--gr makes a 40x48 lo-res page (<gr16>) for browsers with GR16 in their user
+agent, with the same settings but no --b2d. The others get black and white.
+
+An 80x48 picture (40x48 with --gr) is used as it is, a pixel per cell. --cells does the same
+with a narrower one, 48 high and an even width. Needs Pillow.
 
 Black and white: a text line per screen row, a hex digit per 2x2 cells, bit
 3 left-top, bit 2 left-bottom, bit 1 right-top, bit 0 right-bottom, 1 is
@@ -15,15 +41,34 @@ white.
 
 16 colors: 80 bytes per screen row, one per column, low nibble the top
 block, high nibble the bottom, xor $55. Even columns are in aux memory
-color order (rotated right one bit). The xor puts most of the bytes HTML
+color order (rotated right one bit). With --gr it is 40 bytes, none rotated. The xor puts most of the bytes HTML
 can not carry on pairs with gray, and gray has two equal codes.
 """
-import sys
+import argparse
+import os
+import subprocess
+import tempfile
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
 COLS = 80
 CELL = (4 / 80) / (3 / 48)  # width / height of one cell on a 4:3 screen
-ATKINSON = ((1, 0), (2, 0), (-1, 1), (0, 1), (1, 1), (0, 2))
+# Error diffusion by b2d's numbers: divisor, then (dx, dy, weight).
+DITHERS = {
+    1: (16, ((1, 0, 7), (-1, 1, 3), (0, 1, 5), (1, 1, 1))),  # Floyd-Steinberg
+    2: (48, ((1, 0, 7), (2, 0, 5), (-2, 1, 3), (-1, 1, 5), (0, 1, 7), (1, 1, 5), (2, 1, 3),
+             (-2, 2, 1), (-1, 2, 3), (0, 2, 5), (1, 2, 3), (2, 2, 1))),  # Jarvis
+    3: (42, ((1, 0, 8), (2, 0, 4), (-2, 1, 2), (-1, 1, 4), (0, 1, 8), (1, 1, 4), (2, 1, 2),
+             (-2, 2, 1), (-1, 2, 2), (0, 2, 4), (1, 2, 2), (2, 2, 1))),  # Stucki
+    # Atkinson drops a quarter of the error, which keeps contrast.
+    4: (8, ((1, 0, 1), (2, 0, 1), (-1, 1, 1), (0, 1, 1), (1, 1, 1), (0, 2, 1))),
+    5: (32, ((1, 0, 8), (2, 0, 4), (-2, 1, 2), (-1, 1, 4), (0, 1, 8), (1, 1, 4),
+             (2, 1, 2))),  # Burkes
+    6: (32, ((1, 0, 5), (2, 0, 3), (-2, 1, 2), (-1, 1, 4), (0, 1, 5), (1, 1, 4), (2, 1, 2),
+             (-1, 2, 2), (0, 2, 3), (1, 2, 2))),  # Sierra
+    7: (16, ((1, 0, 4), (2, 0, 3), (-2, 1, 1), (-1, 1, 2), (0, 1, 3), (1, 1, 2),
+             (2, 1, 1))),  # Sierra Two
+    8: (4, ((1, 0, 2), (-1, 1, 1), (0, 1, 1))),  # Sierra Lite
+}
 PALETTE = ((0, 0, 0), (227, 30, 96), (96, 78, 189), (255, 68, 253),
            (0, 163, 96), (156, 156, 156), (20, 207, 253), (208, 195, 255),
            (96, 114, 3), (255, 106, 60), (156, 156, 156), (255, 160, 208),
@@ -36,20 +81,32 @@ def load(path):
     return Image.alpha_composite(Image.new("RGBA", im.size, "white"), im).convert("RGB")
 
 
-def fit(im, rows):
+def fit(im, rows, cells=False):
+    if cells or im.size == (COLS, 48):  # drawn for the screen: a pixel per cell
+        return im if rows == 48 else im.resize((2 * round(im.width * rows / 96), rows), Image.LANCZOS)
     scale = min(rows / im.height, COLS * CELL / im.width)
     h = max(1, min(rows, round(im.height * scale)))
     w = max(2, min(COLS, 2 * round(im.width * scale / CELL / 2)))
     return im.resize((w, h), Image.LANCZOS)
 
 
-def spread(a, x, y, err):
-    """Atkinson dither: drops a quarter of the error, which keeps contrast."""
-    for dx, dy in ATKINSON:
+def spread(a, x, y, err, dither=4, strength=100):
+    div, cells = DITHERS[dither]
+    for dx, dy, n in cells:
         if 0 <= x + dx < len(a[0]) and y + dy < len(a):
             t = a[y + dy][x + dx]
             for i, e in enumerate(err):
-                t[i] += e / 8
+                t[i] += e * n / div * strength / 100
+
+
+def tune(im, saturation, contrast, cells=False):
+    """The color picture at its cell size, black and white stretched to full."""
+    im = fit(ImageOps.autocontrast(im, cutoff=1), 48, cells)
+    if saturation != 1:
+        im = ImageEnhance.Color(im).enhance(saturation)
+    if contrast != 1:
+        im = ImageEnhance.Contrast(im).enhance(contrast)
+    return im
 
 
 def center(cells, rows, fill):
@@ -61,8 +118,8 @@ def center(cells, rows, fill):
     return out
 
 
-def bw_lines(im, gamma):
-    im = fit(ImageOps.autocontrast(im.convert("L"), cutoff=2), 38)
+def bw_lines(im, gamma, cells=False):
+    im = fit(ImageOps.autocontrast(im.convert("L"), cutoff=2), 38, cells)
     im = im.filter(ImageFilter.UnsharpMask(1.2, 130, 0))
     a = [[[(im.getpixel((x, y)) / 255) ** gamma] for x in range(im.width)]
          for y in range(im.height)]
@@ -96,8 +153,8 @@ def oklab(rgb):
             0.0259 * l + 0.7828 * m - 0.8087 * s)
 
 
-def color_cells(im, gamma):
-    im = fit(ImageOps.autocontrast(im, cutoff=1), 48)
+def color_cells(im, gamma, dither, strength, hue, skip=()):
+    use = [i for i in range(16) if i not in skip]
     pal = [[linear(v) for v in c] for c in PALETTE]
     labs = [oklab(c) for c in pal]
     a = [[[linear(255 * (v / 255) ** gamma) for v in im.getpixel((x, y))]
@@ -108,12 +165,39 @@ def color_cells(im, gamma):
         for x in range(im.width):
             v = [max(0.0, min(1.0, t)) for t in a[y][x]]
             l = oklab(v)
-            c = min(range(16), key=lambda i: (labs[i][0] - l[0]) ** 2 +
-                    2.25 * ((labs[i][1] - l[1]) ** 2 + (labs[i][2] - l[2]) ** 2))
+            c = min(use, key=lambda i: (labs[i][0] - l[0]) ** 2 +
+                    hue * hue * ((labs[i][1] - l[1]) ** 2 + (labs[i][2] - l[2]) ** 2))
             row.append(c)
-            spread(a, x, y, [p - q for p, q in zip(v, pal[c])])
+            spread(a, x, y, [p - q for p, q in zip(v, pal[c])], dither, strength)
         out.append(row)
     return center(out, 48, 0)
+
+
+def b2d_cells(im, gamma, exe, dither, palette, strength):
+    im = im.point(lambda v: round(255 * (v / 255) ** gamma))
+    full = Image.new("RGB", (COLS, 48))
+    full.paste(im, ((COLS - im.width) // 4 * 2, (48 - im.height) // 2))
+    opts = ["DL", "P%d" % palette]
+    if strength > 0:
+        opts.append("D%d" % dither)
+        if strength < 100:
+            opts.append("R%d" % (100 - strength))
+    with tempfile.TemporaryDirectory() as d:
+        full.save(os.path.join(d, "pic.bmp"))
+        run = subprocess.run([exe, "pic.bmp"] + opts, cwd=d, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            with open(os.path.join(d, "PIC.DLO"), "rb") as f:
+                data = f.read()[2:]
+        except FileNotFoundError:
+            raise SystemExit("b2d failed:\n" + run.stdout.decode("latin1"))
+    # Per text row 40 aux bytes (even columns), then 40 main bytes.
+    cells = [[0] * COLS for _ in range(48)]
+    for y in range(48):
+        for x in range(COLS):
+            v = data[y // 2 * 80 + x % 2 * 40 + x // 2] >> (y % 2 * 4) & 15
+            cells[y][x] = v if x % 2 else (v << 1 & 15) | v >> 3
+    return cells
 
 
 def encode(top, bottom, aux):
@@ -132,38 +216,90 @@ def encode(top, bottom, aux):
     raise ValueError("no code for colors %d, %d" % (top, bottom))
 
 
-def page(color, bw, title):
+def page(color, bw, title, gr=False):
     text = title.replace("&", "").replace("<", "").replace("?>", "")
     text = text.encode("ascii", "ignore").decode()
-    out = ["<?php",
-           "/* Made by pic2dgr.py. A browser with DGR16 in its user agent gets 16 colors,",
-           "   80 raw bytes per screen row, written here as hex. Older ones get black and",
-           "   white. A word holds up to 79 characters, so each row is sent in two halves. */",
+    if gr:
+        about = ["/* Made by pic2dgr.py --gr. A browser with GR16 in its user agent gets 16 colors,",
+                 "   40 raw bytes per screen row, written here as hex. Others get black and white.",
+                 "   The space in ' GR16' matters, as DGR16 has GR16 in it. */"]
+        word, tag, end = " GR16", "<gr16>", "<br>\\n"
+    else:
+        about = ["/* Made by pic2dgr.py. A browser with DGR16 in its user agent gets 16 colors,",
+                 "   80 raw bytes per screen row, written here as hex. Older ones get black and",
+                 "   white. A word holds up to 39 characters in the 40-column browser, so each row",
+                 "   is sent in four pieces. <gr> before <dgr> tells that browser it is color. */"]
+        word, tag, end = "DGR16", "<gr><dgr>", "\\n"
+    out = ["<?php"] + about + [
            "$agent = isset($_SERVER['HTTP_USER_AGENT']) ? $_SERVER['HTTP_USER_AGENT'] : '';",
            "header('Content-Type: text/html; charset=iso-8859-1');",
            "header('Cache-Control: no-cache, max-age=0');",
            "header('Vary: User-Agent');",
-           "?>", "<html>", "<head>", "<title>%s</title>" % text, "</head>", "<body>", "<dgr>",
-           "<?php if (strpos($agent, 'DGR16') !== false) {", "foreach (array("]
+           "?>", "<html>", "<head>", "<title>%s</title>" % text, "</head>", "<body>",
+           "<?php if (strpos($agent, '%s') !== false) {" % word, "echo '%s';" % tag, "foreach (array("]
     for y in range(0, 48, 2):
-        h = "".join("%02x" % encode(color[y][x], color[y + 1][x], x % 2 == 0) for x in range(COLS))
+        h = "".join("%02x" % encode(color[y][x], color[y + 1][x], not gr and x % 2 == 0)
+                    for x in range(len(color[y])))
         out.append("'%s'," % h)
-    out += [") as $row) {", "  echo implode(' ', str_split(pack('H*', $row), 40)), \"\\n\";", "}",
-            "} else { ?>"]
+    out += [") as $row) {", "  echo implode(' ', str_split(pack('H*', $row), 20)), \"%s\";" % end, "}",
+            "} else { ?>", "<dgr>"]
     out += [l + "<br>" for l in bw]
     return "\n".join(out + ["<?php } ?>", "</body>", "</html>", ""])
 
 
-if __name__ == "__main__":
-    if len(sys.argv) < 3:
-        sys.exit(__doc__)
-    arg = sys.argv + [""] * 4
-    gamma = float(arg[4] or 0.8)
-    picture = load(arg[1])
-    cells = color_cells(picture, gamma)
-    with open(arg[2], "w", encoding="ascii", newline="\n") as f:
-        f.write(page(cells, bw_lines(picture, gamma), arg[3] or "FoumartGames"))
-    if arg[5]:
-        im = Image.new("RGB", (COLS, 48))
+def color_list(text):
+    colors = {int(n) for n in text.split(",")}
+    if not colors <= set(range(16)) or len(colors) == 16:
+        raise ValueError
+    return colors
+
+
+def main():
+    global COLS, CELL
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("picture")
+    ap.add_argument("page")
+    ap.add_argument("title", nargs="?", default="FoumartGames")
+    ap.add_argument("gamma", nargs="?", type=float)
+    ap.add_argument("preview", nargs="?")
+    ap.add_argument("--b2d", nargs="?", metavar="EXE", const="C:/Standalone/bmp2dhr/b2d.exe")
+    ap.add_argument("--dither", type=int, default=4, choices=range(1, 10), metavar="N")
+    ap.add_argument("--saturation", type=float, default=1.0, metavar="X")
+    ap.add_argument("--contrast", type=float, default=1.0, metavar="X")
+    ap.add_argument("--hue", type=float, default=1.5, metavar="X")
+    ap.add_argument("--skip", type=color_list, default=(), metavar="N,N")
+    ap.add_argument("--palette", type=int, default=5, choices=range(17), metavar="N")
+    ap.add_argument("--strength", type=int, default=100, choices=range(101), metavar="N")
+    ap.add_argument("--cells", action="store_true")
+    ap.add_argument("--gr", action="store_true")
+    a = ap.parse_args()
+    if a.gr and a.b2d:
+        ap.error("--gr does not work with --b2d")
+    if a.dither == 9 and not a.b2d:
+        ap.error("--dither 9 needs --b2d")
+    picture = plain = load(a.picture)
+    if a.gr:
+        COLS, CELL = 40, CELL * 2
+        if picture.size == (80, 48):  # drawn for double lo-res
+            picture = picture.resize((40, 48), Image.BOX)
+        elif a.cells or picture.size == (40, 48):  # the fallback has twice the columns
+            plain = picture.resize((picture.width * 2, picture.height), Image.NEAREST)
+    if a.cells and (picture.height != 48 or picture.width > COLS or picture.width % 2):
+        ap.error("--cells needs a picture 48 high, at most %d wide, an even width" % COLS)
+    tuned = tune(picture, a.saturation, a.contrast, a.cells)
+    if a.b2d:
+        cells = b2d_cells(tuned, a.gamma or 1.0, a.b2d, a.dither, a.palette, a.strength)
+    else:
+        cells = color_cells(tuned, a.gamma or 0.8, a.dither, a.strength, a.hue, a.skip)
+    width, COLS, CELL = COLS, 80, (4 / 80) / (3 / 48)
+    with open(a.page, "w", encoding="ascii", newline="\n") as f:
+        f.write(page(cells, bw_lines(plain, 0.8, a.cells), a.title, a.gr))
+    if a.preview:
+        im = Image.new("RGB", (width, 48))
         im.putdata([PALETTE[c] for r in cells for c in r])
-        im.resize((COLS * 8, 480), Image.NEAREST).save(arg[5])
+        im.resize((640, 480), Image.NEAREST).save(a.preview)
+
+
+if __name__ == "__main__":
+    main()

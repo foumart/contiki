@@ -65,9 +65,8 @@ cputsn(char *str, unsigned char len)
     }
 #ifdef __APPLE2__
     /* Bit 7+6: MouseText ($40-$5F, alternate set left on).
-       Bit 7 only: inverse. $00-$1F is MouseText while that set is on,
-       so @-_ is drawn from the inverse lowercase cells $60-$7F instead.
-       Space and punctuation stay in $20-$3F, which is inverse either way. */
+       Bit 7 only: inverse. @-_ is $00-$1F and space and punctuation
+       $20-$3F, inverse in both character sets. */
     if(c >= 0xe0 && c <= 0xe3) {
       /* One text cell is two lo-res blocks. $E0..$E3 are the four
          black/white combinations. cputc stores argument XOR $80. */
@@ -88,10 +87,10 @@ cputsn(char *str, unsigned char len)
 	*(volatile unsigned char *)0xC00F = 0;
 	*(unsigned char *)0x32 = 0x7f;
 	cputc((char)(0x40 | (c & 0x1f)));
-      } else if((c & 0x3f) < 0x20) {
-	*(volatile unsigned char *)0xC00F = 0;
+      } else if(c < 0xa0) {
+	/* cputc stores c XOR $80. */
 	*(unsigned char *)0x32 = 0xff;
-	cputc((char)(0xe0 | (c & 0x1f)));
+	cputc((char)c);
       } else {
 	revers(1);
 	cputc((char)(c & 0x3f));
@@ -120,10 +119,27 @@ ctk_draw_init(void)
   gotoxy(0, 0);
 }
 /*-----------------------------------------------------------------------------------*/
+/* The widgets' origin on the screen. Without windows it is always 0, 0. */
+#if CTK_CONF_WINDOWS
+#define ORIGIN(x, y) x, y,
+#else /* CTK_CONF_WINDOWS */
+#define ORIGIN(x, y)
+#endif /* CTK_CONF_WINDOWS */
+/*-----------------------------------------------------------------------------------*/
+/* Links with the same address react as one link to the mouse pointer. */
+static unsigned char
+same_link(struct ctk_widget *a, struct ctk_widget *b)
+{
+  return b != NULL &&
+    a->type == CTK_WIDGET_HYPERLINK && b->type == CTK_WIDGET_HYPERLINK &&
+    strcmp(a->widget.hyperlink.url, b->widget.hyperlink.url) == 0;
+}
+/*-----------------------------------------------------------------------------------*/
 static void
 draw_widget(struct ctk_widget *w,
+#if CTK_CONF_WINDOWS
 	    unsigned char x, unsigned char y,
-	    unsigned char clipx, unsigned char clipy,
+#endif /* CTK_CONF_WINDOWS */
 	    unsigned char clipy1, unsigned char clipy2,
 	    unsigned char focus)
 {
@@ -154,8 +170,13 @@ draw_widget(struct ctk_widget *w,
     (void)textcolor(WIDGETCOLOR);
   }
   
+#if CTK_CONF_WINDOWS
   xpos = x + w->x;
   ypos = y + w->y;
+#else /* CTK_CONF_WINDOWS */
+  xpos = w->x;
+  ypos = w->y;
+#endif /* CTK_CONF_WINDOWS */
     
   switch(w->type) {
   case CTK_WIDGET_SEPARATOR:
@@ -188,7 +209,7 @@ draw_widget(struct ctk_widget *w,
     break;
   case CTK_WIDGET_HYPERLINK:
     if(ypos >= clipy1 && ypos < clipy2) {
-      revers(wfocus == 0);
+      revers(!same_link(w, w->window->focused));
       gotoxy(xpos, ypos);
       (void)textcolor(WIDGETCOLOR_HLINK);
       cputsn(w->widget.button.text, w->w);
@@ -279,21 +300,25 @@ ctk_draw_widget(struct ctk_widget *w, unsigned char focus,
 		unsigned char clipy1, unsigned char clipy2)
 {
   struct ctk_window *win = w->window;
+  struct ctk_widget *link;
+#if CTK_CONF_WINDOWS
   unsigned char posx, posy;
 
-#if CTK_CONF_WINDOWS
   posx = win->x + 1;
   posy = win->y + 1 + CTK_CONF_MENUS;
-#else /* CTK_CONF_WINDOWS */
-  posx = 0;
-  posy = 0;
 #endif /* CTK_CONF_WINDOWS */
 
   if(w == win->focused) {
     focus |= CTK_FOCUS_WIDGET;
   }
   
-  draw_widget(w, posx, posy, posx + win->w, posy + win->h, clipy1, clipy2, focus);
+  draw_widget(w, ORIGIN(posx, posy) clipy1, clipy2, focus);
+
+  for(link = win->active; link != NULL; link = link->next) {
+    if(same_link(link, w)) {
+      draw_widget(link, ORIGIN(posx, posy) clipy1, clipy2, focus);
+    }
+  }
   
 #ifdef CTK_CONIO_CONF_UPDATE
   CTK_CONIO_CONF_UPDATE();
@@ -335,16 +360,17 @@ ctk_draw_clear_window(struct ctk_window *window, unsigned char focus,
 /*-----------------------------------------------------------------------------------*/
 static void
 draw_window_contents(struct ctk_window *window, unsigned char focus,
-		     unsigned char clipy1, unsigned char clipy2,
-		     unsigned char x1, unsigned char x2,
-		     unsigned char y1, unsigned char y2)
+#if CTK_CONF_WINDOWS
+		     unsigned char x1, unsigned char y1,
+#endif /* CTK_CONF_WINDOWS */
+		     unsigned char clipy1, unsigned char clipy2)
 {
   struct ctk_widget *w;
   unsigned char wfocus;
   
   /* Draw inactive widgets. */
   for(w = window->inactive; w != NULL; w = w->next) {
-    draw_widget(w, x1, y1, x2, y2, clipy1, clipy2, focus);
+    draw_widget(w, ORIGIN(x1, y1) clipy1, clipy2, focus);
   }
   
   /* Draw active widgets. */
@@ -354,7 +380,7 @@ draw_window_contents(struct ctk_window *window, unsigned char focus,
       wfocus |= CTK_FOCUS_WIDGET;
     }
 
-   draw_widget(w, x1, y1, x2, y2, clipy1, clipy2, wfocus);
+    draw_widget(w, ORIGIN(x1, y1) clipy1, clipy2, wfocus);
   }
 
 #ifdef CTK_CONIO_CONF_UPDATE
@@ -428,11 +454,11 @@ ctk_draw_window(struct ctk_window *window, unsigned char focus,
     }
   }
 
-  draw_window_contents(window, focus, clipy1, clipy2, x1, x2, y + 1, y2);
+  draw_window_contents(window, focus, x1, y + 1, clipy1, clipy2);
 
 #else /* CTK_CONF_WINDOWS */
 
-  draw_window_contents(window, focus, clipy1, clipy2, 0, window->w, 0, window->h);
+  draw_window_contents(window, focus, clipy1, clipy2);
 
 #endif /* CTK_CONF_WINDOWS */
 }
@@ -472,7 +498,7 @@ ctk_draw_dialog(struct ctk_window *dialog)
     cclearxy(x1, i, dialog->w);
   }
 
-  draw_window_contents(dialog, CTK_FOCUS_DIALOG, 0, sizey, x1, x2, y1, y2);
+  draw_window_contents(dialog, CTK_FOCUS_DIALOG, x1, y1, 0, sizey);
 }
 #endif /* CTK_CONF_WINDOWS */
 /*-----------------------------------------------------------------------------------*/
