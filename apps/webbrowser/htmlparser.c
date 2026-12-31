@@ -318,7 +318,9 @@ add_char(unsigned char c)
 {
   /* <u> is MouseText ($40-$5F with the alternate set). <i> is inverse.
      A-Z are drawn from $60-$7F so they stay letters while that set is on. */
-  if(s.style == 2 && c >= 0x40 && c <= 0x5f) {
+  if(s.style == 3) {
+    /* <dgr> data: any byte is a pair of colored blocks. */
+  } else if(s.style == 2 && c >= 0x40 && c <= 0x5f) {
     c = 0xc0 | (c & 0x1f);
   } else if(s.style == 1 && c < 0x60) {
     c = 0x80 | (c & 0x3f);
@@ -434,6 +436,7 @@ parse_tag(void)
     htmlparser_graphics(2);
     break;
   case TAG_DGR:
+    s.style = 3;
     htmlparser_graphics(3);
     break;
   case TAG_HOME:

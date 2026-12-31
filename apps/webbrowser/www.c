@@ -539,18 +539,23 @@ home_draw(void)
    address. Aux colors are main colors rotated one bit, which leaves
    black ($0) and white ($F) unchanged. Only the 40 visible bytes of each
    row are written so the screen holes stay intact. */
+/* The picture is not kept: the first page line holds only the row being
+   received, so all 24 text rows can be used. */
 /* Two bits per cell, bit 1 top and bit 0 bottom, to a lo-res byte. */
 static const unsigned char dgr_cell[4] = {0x00, 0xf0, 0x0f, 0xff};
-static char *dgr_line;
 static unsigned char dgr_y;
 static unsigned char dgr_last;
 static unsigned char dgr_pass;
 
-/* Draw text rows y..last-1. The caller hides the pointer. This is
-   assembly as it has to fit below the heap the network driver needs.
-   Pass 0 writes the right cell of each digit (bits 1-0) to main memory,
-   pass 1 the left cell (bits 3-2) to aux. A 0 byte, a non-hex character
-   or a row past the page buffer is white. */
+/* Draw the first page line to text rows y..last-1. The caller hides the
+   pointer. This is assembly as it has to fit below the heap the network
+   driver needs.
+   Black and white, up to 40 hex digits: pass 0 writes the right cell of
+   each digit (bits 1-0) to main memory, pass 1 the left cell (bits 3-2)
+   to aux. A 0 byte or a non-hex character is white.
+   16 colors, a full line of 80 bytes: each is the screen byte of one
+   column (low nibble top block, high nibble bottom) xor $55. The page
+   has the even columns in aux color order already. */
 static void
 dgr_rows(unsigned char y, unsigned char last)
 {
@@ -558,7 +563,6 @@ dgr_rows(unsigned char y, unsigned char last)
 
   dgr_y = y;
   dgr_last = last;
-  dgr_line = webpage + (unsigned short)y * WWW_CONF_WEBPAGE_WIDTH;
   /* With 80STORE on, PAGE2 picks aux memory for $400-$7FF. */
   store = *(volatile uint8_t *)0xC018 & 0x80;
   GR_SOFT(0xC001); /* 80STORE on */
@@ -581,16 +585,6 @@ dgr_rows(unsigned char y, unsigned char last)
     __asm__("asl a");
     __asm__("ora ptr1");
     __asm__("sta ptr1");
-    /* Page line to ptr2; high byte 0 past the page buffer. */
-    __asm__("lda %v", dgr_line);
-    __asm__("sta ptr2");
-    __asm__("ldx %v+1", dgr_line);
-    __asm__("lda %v", dgr_y);
-    __asm__("cmp #%b", WWW_CONF_WEBPAGE_HEIGHT);
-    __asm__("bcc %g", inpage);
-    __asm__("ldx #0");
-  inpage:
-    __asm__("stx ptr2+1");
     /* A mouse interrupt must not draw into aux while PAGE2 is on. */
     __asm__("php");
     __asm__("sei");
@@ -598,10 +592,22 @@ dgr_rows(unsigned char y, unsigned char last)
   pass:
     __asm__("ldy #0");
   next:
-    __asm__("lda #$0F");
-    __asm__("ldx ptr2+1");
-    __asm__("beq %g", put);
-    __asm__("lda (ptr2),y");
+#ifdef WITH_80COL
+    __asm__("lda %v+79", webpage);
+    __asm__("beq %g", digit);
+    __asm__("tya");
+    __asm__("asl a");
+    __asm__("ldx %v", dgr_pass);
+    __asm__("bne %g", even);
+    __asm__("inc a");
+  even:
+    __asm__("tax");
+    __asm__("lda %v,x", webpage);
+    __asm__("eor #$55");
+    __asm__("bra %g", store_cell);
+  digit:
+#endif /* WITH_80COL */
+    __asm__("lda %v,y", webpage);
     __asm__("beq %g", white);
     __asm__("ora #$20");     /* A-F to a-f; digits stay */
     __asm__("sec");
@@ -624,6 +630,9 @@ dgr_rows(unsigned char y, unsigned char last)
     __asm__("and #3");
     __asm__("tax");
     __asm__("lda %v,x", dgr_cell);
+#ifdef WITH_80COL
+  store_cell:
+#endif /* WITH_80COL */
     __asm__("sta (ptr1),y");
     __asm__("iny");
     __asm__("cpy #40");
@@ -636,13 +645,6 @@ dgr_rows(unsigned char y, unsigned char last)
   done:
     __asm__("sta $C054");    /* PAGE1: main */
     __asm__("plp");
-    __asm__("clc");
-    __asm__("lda %v", dgr_line);
-    __asm__("adc #%b", WWW_CONF_WEBPAGE_WIDTH);
-    __asm__("sta %v", dgr_line);
-    __asm__("bcc %g", nocarry);
-    __asm__("inc %v+1", dgr_line);
-  nocarry:
     __asm__("inc %v", dgr_y);
     __asm__("jmp %g", row);
   end:
@@ -659,14 +661,18 @@ dgr_draw(void)
   GR_MOUSE_SHOW();
 }
 
-/* A page row is complete: show it if the picture is already up. */
+/* A picture row is complete: show it and start the next one in its place. */
 static void
 dgr_row_done(unsigned char y)
 {
-  if(gr_showing == 3 && y < 24) {
-    GR_MOUSE_HIDE();
-    dgr_rows(y, y + 1);
-    GR_MOUSE_SHOW();
+  if(gr_showing == 3) {
+    if(y < 24) {
+      GR_MOUSE_HIDE();
+      dgr_rows(y, y + 1);
+      GR_MOUSE_SHOW();
+    }
+    webpageptr = webpage;
+    memset(webpage, 0, WWW_CONF_WEBPAGE_WIDTH);
   }
 }
 #endif /* __APPLE2__ */
@@ -675,12 +681,9 @@ static void
 end_page(char *status, void *focus)
 {
 #ifdef __APPLE2__
-  if(gr_showing == 3 || gr_pending == 3) {
+  if(gr_showing == 3) {
     /* Picks up the last row, which may not have ended with a newline. */
-    dgr_draw();
-    if(gr_pending) {
-      gr_enter();
-    }
+    dgr_row_done(y);
     return;
   }
   if(home_page) {
@@ -1352,7 +1355,11 @@ htmlparser_newline(void)
   petsciiconv_topetscii(wptr, WWW_CONF_WEBPAGE_WIDTH);
 #endif /* WITH_PETSCII */
 
+#ifdef __APPLE2__
+  if(y == (gr_showing == 3 ? 24 : WWW_CONF_WEBPAGE_HEIGHT)) {
+#else /* __APPLE2__ */
   if(y == WWW_CONF_WEBPAGE_HEIGHT) {
+#endif /* __APPLE2__ */
     loading = 0;
     webclient_close();
   }
