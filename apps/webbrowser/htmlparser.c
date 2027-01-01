@@ -166,6 +166,7 @@ struct htmlparser_state {
 };
 
 static struct htmlparser_state s;
+unsigned char htmlparser_linkkey;
 /* Set when </a> just closed, so a following space is one real gap and
    a following tag is not. */
 static unsigned char after_link;
@@ -278,6 +279,7 @@ htmlparser_init(void)
   s.wordlen = 0;
   s.style = 0;
   after_link = 0;
+  htmlparser_linkkey = 0;
   htmlparser_set_wordgap(1);
 #if WWW_CONF_FORMS
   s.formaction[0] = 0;
@@ -512,6 +514,11 @@ parse_tag(void)
       htmlparser_set_wordgap(1);
       after_link = 0;
       switch_majorstate(MAJORSTATE_LINK);
+    } else if(strncmp(s.tagattr, html_accesskey, sizeof(html_accesskey)) == 0) {
+      htmlparser_linkkey = s.tagattrparam[0];
+      if((htmlparser_linkkey & 0x20) == 0) {
+	htmlparser_linkkey &= 0x1f;
+      }
     }
     break;
   case TAG_SLASHA:
@@ -519,6 +526,7 @@ parse_tag(void)
       switch_majorstate(s.lastmajorstate);
       s.word[s.wordlen] = 0;
       htmlparser_link(s.word, s.wordlen, s.linkurl);
+      htmlparser_linkkey = 0;
       s.wordlen = 0;
       after_link = 1;
     }

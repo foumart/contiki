@@ -228,7 +228,8 @@ gr_poll(void)
   }
   if(key & 0x80) {
     GR_SOFT(0xC010);
-    return 1;
+    /* The keys of a mixed page may be pressed again while it loads. */
+    return !mixed || key == (CH_ESC | 0x80);
   }
   if(down) {
     gr_pressed = 1;
@@ -362,6 +363,7 @@ static unsigned char history_last;
 
 struct linkattrib {
   struct ctk_hyperlink hyperlink;
+  unsigned char key; /* follows the link, see htmlparser.h */
   char url[1];
 };
 
@@ -413,6 +415,7 @@ static struct inputattrib *currptr;
 static char *webpageptr;
 static unsigned char x, y;
 static unsigned char loading;
+static unsigned char linkkey;
 static unsigned short firsty, pagey;
 static unsigned char newlines;
 
@@ -1116,6 +1119,21 @@ PROCESS_THREAD(www_process, ev, data)
     }
 #endif /* __APPLE2__ */
 
+    /* The accesskey of a link. Not while loading: a key held down repeats. */
+    if(ev == ctk_signal_keypress && !loading) {
+      linkkey = (unsigned char)(size_t)data;
+      if(linkkey & 0x40) {
+	linkkey |= 0x20; /* caps lock */
+      }
+      for(w = mainwindow.active; w != NULL; w = w->next) {
+	if(w->type == CTK_WIDGET_HYPERLINK &&
+	   ((struct linkattrib *)w)->key == linkkey) {
+	  ev = ctk_signal_hyperlink_activate;
+	  break;
+	}
+      }
+    }
+
     if(ev == tcpip_event) {
       webclient_appcall(data);
     } else if(ev == ctk_signal_widget_activate) {
@@ -1412,6 +1430,7 @@ add_pagewidget(char *text, unsigned char size, char *attrib, unsigned char type,
       if(linkptr != NULL) {
 	CTK_HYPERLINK_NEW(&linkptr->hyperlink, PAGE_X + x, y + webpagelabel.y, size, wptr, linkptr->url);
 	strcpy(linkptr->url, attrib);
+	linkptr->key = htmlparser_linkkey;
 	CTK_WIDGET_SET_FLAG(&linkptr->hyperlink, CTK_WIDGET_FLAG_MONOSPACE);
 	CTK_WIDGET_ADD(&mainwindow, &linkptr->hyperlink);
       }

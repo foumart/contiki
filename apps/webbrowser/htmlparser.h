@@ -36,6 +36,12 @@
 
 #include "contiki-net.h"
 
+/* The accesskey of the link given to htmlparser_link(), 0 for none. A small
+   letter or a digit is that key. A capital letter is Ctrl and that letter,
+   which on the Apple II is also how the arrow keys arrive: H left, J down,
+   K up, U right. M is Return. */
+extern unsigned char htmlparser_linkkey;
+
 /* Callbacks. */
 void htmlparser_link(char *text, unsigned char textlen, char *url);
 void htmlparser_form(char *action);

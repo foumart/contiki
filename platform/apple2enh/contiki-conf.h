@@ -83,9 +83,9 @@
 
 #if WITH_80COL
 #define WWW_CONF_WEBPAGE_WIDTH  80
-/* Links and forms of a page. The default of 2000 leaves too little memory
-   for the network driver. */
-#define WWW_CONF_PAGEATTRIB_SIZE 1800
+/* Links and forms of a page: 16 links of 60 characters. The default of 2000
+   leaves too little memory for the network driver. */
+#define WWW_CONF_PAGEATTRIB_SIZE 1200
 #else
 #define WWW_CONF_WEBPAGE_WIDTH  40
 #endif

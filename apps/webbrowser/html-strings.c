@@ -106,6 +106,9 @@ const char html_href[5] =
 const char html_alt[4] = 
 /* "alt\0" */
 {0x61, 0x6c, 0x74, 00, };
+const char html_accesskey[10] = 
+/* "accesskey\0" */
+{0x61, 0x63, 0x63, 0x65, 0x73, 0x73, 0x6b, 0x65, 0x79, 00, };
 const char html_src[4] = 
 /* "src\0" */
 {0x73, 0x72, 0x63, 00, };

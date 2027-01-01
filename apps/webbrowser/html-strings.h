@@ -34,6 +34,7 @@ extern const char html_tr[3];
 extern const char html_u[2];
 extern const char html_href[5];
 extern const char html_alt[4];
+extern const char html_accesskey[10];
 extern const char html_src[4];
 extern const char html_type[5];
 extern const char html_submit[7];
