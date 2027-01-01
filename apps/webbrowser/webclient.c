@@ -121,6 +121,10 @@ init_connection(void)
   s.getrequestptr = 0;
 
   s.httpheaderlineptr = 0;
+
+  /* Not every server sends a type. Without this the one of the page before
+     stayed, and a disk image was read as a web page. */
+  s.mimetype[0] = 0;
 }
 /*-----------------------------------------------------------------------------------*/
 void
