@@ -66,7 +66,8 @@ cputsn(char *str, unsigned char len)
 #ifdef __APPLE2__
     /* Bit 7+6: MouseText ($40-$5F, alternate set left on).
        Bit 7 only: inverse. @-_ is $00-$1F and space and punctuation
-       $20-$3F, inverse in both character sets. */
+       $20-$3F, inverse in both character sets.
+       $01-$1E: inverse lowercase. */
     if(c >= 0xe0 && c <= 0xe3) {
       /* One text cell is two lo-res blocks. $E0..$E3 are the four
          black/white combinations. cputc stores argument XOR $80. */
@@ -79,11 +80,14 @@ cputsn(char *str, unsigned char len)
       arg = grblock[c & 3] ^ 0x80;
       cputc((char)arg);
       *(unsigned char *)0x32 = invflg;
-    } else if(c >= 0x80) {
+    } else if(c >= 0x80 || c < 0x20) {
       unsigned char invflg;
 
       invflg = *(unsigned char *)0x32;
-      if(c >= 0xc0) {
+      if(c < 0x20) {
+	revers(1);
+	cputc((char)(c | 0x60));
+      } else if(c >= 0xc0) {
 	*(volatile unsigned char *)0xC00F = 0;
 	*(unsigned char *)0x32 = 0x7f;
 	cputc((char)(0x40 | (c & 0x1f)));

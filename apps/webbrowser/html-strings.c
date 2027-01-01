@@ -1,6 +1,9 @@
 const char html_slasha[3] = 
 /* "/a\0" */
 {0x2f, 0x61, 00, };
+const char html_slashblink[7] = 
+/* "/blink\0" */
+{0x2f, 0x62, 0x6c, 0x69, 0x6e, 0x6b, 00, };
 const char html_slashdiv[5] = 
 /* "/div\0" */
 {0x2f, 0x64, 0x69, 0x76, 00, };
@@ -34,6 +37,9 @@ const char html_slashu[3] =
 const char html_a[2] = 
 /* "a\0" */
 {0x61, 00, };
+const char html_blink[6] = 
+/* "blink\0" */
+{0x62, 0x6c, 0x69, 0x6e, 0x6b, 00, };
 const char html_body[5] = 
 /* "body\0" */
 {0x62, 0x6f, 0x64, 0x79, 00, };

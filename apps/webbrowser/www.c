@@ -324,6 +324,12 @@ static struct ctk_label webpagelabel =
   {CTK_LABEL(0, 3, WWW_CONF_WEBPAGE_WIDTH,
 	     WWW_CONF_WEBPAGE_HEIGHT, webpage)};
 
+/* The flashing text of the page, if w is not 0. It is a part of webpage and is
+   only drawn by itself to flash. */
+static struct ctk_label blinklabel =
+  {CTK_LABEL(0, 0, 0, 1, NULL)};
+static struct etimer blink_timer;
+
 #ifdef WITH_PETSCII
 static char statustexturl[WWW_CONF_WEBPAGE_WIDTH];
 #endif /* WITH_PETSCII */
@@ -497,6 +503,7 @@ add_forminput(struct inputattrib *inputptr)
 static void
 clear_page(void)
 {
+  blinklabel.w = 0;
   ctk_window_clear(&mainwindow);
   make_window();
   memset(webpage, 0, WWW_CONF_WEBPAGE_WIDTH * WWW_CONF_WEBPAGE_HEIGHT);
@@ -816,6 +823,45 @@ dgr_row_done(unsigned char y)
 }
 #endif /* __APPLE2__ */
 /*-----------------------------------------------------------------------------------*/
+void
+htmlparser_blink(unsigned char on)
+{
+  if(on) {
+    blinklabel.x = PAGE_X + x;
+    blinklabel.y = webpagelabel.y + y;
+    blinklabel.text = webpageptr;
+  } else if(blinklabel.y == (unsigned char)(webpagelabel.y + y)) {
+    blinklabel.w = PAGE_X + x - blinklabel.x;
+  }
+}
+/*-----------------------------------------------------------------------------------*/
+/* Turns the flashing text from normal to inverse or back. The codes are those
+   of add_char() in htmlparser.c; MouseText stays. */
+static void
+blink(void)
+{
+  static unsigned char i;
+  static unsigned char c;
+  static char *ptr;
+
+  ptr = blinklabel.text;
+  for(i = blinklabel.w; i != 0; --i) {
+    c = *ptr;
+    if(c < 0x20 || (c > 0x60 && c < 0x80)) {
+      c ^= 0x60; /* lowercase */
+    } else if(c < 0x40 || (c >= 0xa0 && c < 0xc0)) {
+      c ^= 0x80; /* digits and punctuation */
+    } else if(c < 0xa0) {
+      c ^= 0xc0; /* capitals */
+    }
+    *ptr = c;
+    ++ptr;
+  }
+  blinklabel.window = &mainwindow;
+  CTK_WIDGET_REDRAW(&blinklabel);
+  etimer_restart(&blink_timer);
+}
+/*-----------------------------------------------------------------------------------*/
 static void
 end_page(char *status, void *focus)
 {
@@ -841,6 +887,9 @@ end_page(char *status, void *focus)
     focus = NULL; /* the buttons are hidden */
   }
 #endif /* __APPLE2__ */
+  if(blinklabel.w != 0) {
+    etimer_set(&blink_timer, CLOCK_SECOND / 4); /* the shortest */
+  }
   show_statustext(status);
   petsciiconv_topetscii(webpageptr - x, x);
   CTK_WIDGET_FOCUS(&mainwindow, focus);
@@ -1118,6 +1167,10 @@ PROCESS_THREAD(www_process, ev, data)
       w = (struct ctk_widget *)&backbutton;
     }
 #endif /* __APPLE2__ */
+
+    if(ev == PROCESS_EVENT_TIMER && blinklabel.w != 0) {
+      blink();
+    }
 
     /* The accesskey of a link. Not while loading: a key held down repeats. */
     if(ev == ctk_signal_keypress && !loading) {
@@ -1571,6 +1624,9 @@ htmlparser_word(char *word, unsigned char wordlen)
     extra = 0;
   }
 #endif /* __APPLE2__ */
+  if(wordlen == WWW_CONF_WEBPAGE_WIDTH) {
+    extra = 0; /* a whole line */
+  }
 
   if(loading) {
     if(wordlen + extra > WWW_CONF_WEBPAGE_WIDTH - x) {

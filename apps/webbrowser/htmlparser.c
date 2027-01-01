@@ -152,7 +152,7 @@ struct htmlparser_state {
   unsigned char majorstate, lastmajorstate;
   char linkurl[WWW_CONF_MAX_URLLEN + 1];
 
-  char word[WWW_CONF_WEBPAGE_WIDTH];
+  char word[WWW_CONF_WEBPAGE_WIDTH + 1];
   unsigned char wordlen;
   unsigned char style;
 
@@ -178,73 +178,77 @@ static const char *tags[] = {
 #define TAG_FIRST       0
 #define TAG_SLASHA      0
   html_slasha,
-#define TAG_SLASHDIV    1
+#define TAG_SLASHBLINK  1
+  html_slashblink,
+#define TAG_SLASHDIV    2
   html_slashdiv,
-#define TAG_SLASHFORM   2
+#define TAG_SLASHFORM   3
   html_slashform,
-#define TAG_SLASHGR     3
+#define TAG_SLASHGR     4
   html_slashgr,
-#define TAG_SLASHH      4
+#define TAG_SLASHH      5
   html_slashh,
-#define TAG_SLASHHOME   5
+#define TAG_SLASHHOME   6
   html_slashhome,
-#define TAG_SLASHI      6
+#define TAG_SLASHI      7
   html_slashi,
-#define TAG_SLASHSCRIPT 7
+#define TAG_SLASHSCRIPT  8
   html_slashscript,
-#define TAG_SLASHSELECT 8
+#define TAG_SLASHSELECT  9
   html_slashselect,
-#define TAG_SLASHSTYLE  9
+#define TAG_SLASHSTYLE 10
   html_slashstyle,
-#define TAG_SLASHU     10
+#define TAG_SLASHU     11
   html_slashu,
-#define TAG_A          11
+#define TAG_A          12
   html_a,
-#define TAG_BODY       12
+#define TAG_BLINK      13
+  html_blink,
+#define TAG_BODY       14
   html_body,
-#define TAG_BR         13
+#define TAG_BR         15
   html_br,
-#define TAG_DGR        14
+#define TAG_DGR        16
   html_dgr,
-#define TAG_FORM       15
+#define TAG_FORM       17
   html_form,
-#define TAG_GR         16
+#define TAG_GR         18
   html_gr,
-#define TAG_GR16       17
+#define TAG_GR16       19
   html_gr16,
-#define TAG_GR2        18
+#define TAG_GR2        20
   html_gr2,
-#define TAG_H1         19
+#define TAG_H1         21
   html_h1,
-#define TAG_H2         20
+#define TAG_H2         22
   html_h2,
-#define TAG_H3         21
+#define TAG_H3         23
   html_h3,
-#define TAG_H4         22
+#define TAG_H4         24
   html_h4,
-#define TAG_HOME       23
+#define TAG_HOME       25
   html_home,
-#define TAG_I          24
+#define TAG_I          26
   html_i,
-#define TAG_IMG        25
+#define TAG_IMG        27
   html_img,
-#define TAG_INPUT      26
+#define TAG_INPUT      28
   html_input,
-#define TAG_LI         27
+#define TAG_LI         29
   html_li,
-#define TAG_P          28
+#define TAG_P          30
   html_p,
-#define TAG_SCRIPT     29
+#define TAG_SCRIPT     31
   html_script,
-#define TAG_SELECT     30
+#define TAG_SELECT     32
   html_select,
-#define TAG_STYLE      31
+#define TAG_STYLE      33
   html_style,
-#define TAG_TR         32
+#define TAG_TR         34
   html_tr,
-#define TAG_U          33
+#define TAG_U          35
   html_u,
-#define TAG_LAST       34
+#define TAG_LAST       36
   last,
 };
 
@@ -320,20 +324,22 @@ switch_majorstate(unsigned char newstate)
 static void
 add_char(unsigned char c)
 {
-  /* <u> is MouseText ($40-$5F with the alternate set). <i> is inverse
-     capitals, digits and punctuation; lowercase letters stay normal. */
+  /* <u> is MouseText ($40-$5F with the alternate set). <i> is inverse:
+     $80-$BF, and $01-$1E for the lowercase letters. */
   if(s.style == 3) {
     /* <dgr> and <gr16> data: any byte is a pair of colored blocks. */
   } else if(s.style == 2 && c >= 0x40 && c <= 0x5f) {
     c = 0xc0 | (c & 0x1f);
   } else if(s.style == 1 && c < 0x60) {
     c = 0x80 | (c & 0x3f);
+  } else if(s.style == 1 && c > 0x60 && c < 0x7f) {
+    c &= 0x1f;
   } else if(c >= 0xe0 && c <= 0xe3) {
     /* Lo-res block: both halves black, mixed, or both white. */
   } else if(c >= 0x80) {
     return;
   }
-  if(s.wordlen < WWW_CONF_WEBPAGE_WIDTH - 1) {
+  if(s.wordlen < WWW_CONF_WEBPAGE_WIDTH) {
     s.word[s.wordlen] = (char)c;
     ++s.wordlen;
   }
@@ -466,6 +472,14 @@ parse_tag(void)
     if(s.style == 2) {
       s.style = 0;
     }
+    break;
+  case TAG_BLINK:
+  case TAG_SLASHBLINK:
+    /* As before a link: no gap that is not in the page. */
+    htmlparser_set_wordgap(0);
+    do_word();
+    htmlparser_set_wordgap(1);
+    htmlparser_blink(tag == TAG_BLINK);
     break;
   case TAG_LI:
     if(s.tagattr[0] == 0) {

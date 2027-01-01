@@ -1,4 +1,5 @@
 extern const char html_slasha[3];
+extern const char html_slashblink[7];
 extern const char html_slashdiv[5];
 extern const char html_slashform[6];
 extern const char html_slashgr[4];
@@ -10,6 +11,7 @@ extern const char html_slashselect[8];
 extern const char html_slashstyle[7];
 extern const char html_slashu[3];
 extern const char html_a[2];
+extern const char html_blink[6];
 extern const char html_body[5];
 extern const char html_br[3];
 extern const char html_dgr[4];

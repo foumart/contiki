@@ -62,6 +62,9 @@ void htmlparser_set_wordgap(unsigned char on);
    40 digits cover one 80-cell row. Anything else, and the rest of the
    screen, is white. */
 void htmlparser_graphics(unsigned char mode);
+/* <blink> flashes its text, normal and inverse: one piece of one line on a
+   page. */
+void htmlparser_blink(unsigned char on);
 /* <home> draws the page on a cleared 40-column screen, with no window. */
 void htmlparser_home(void);
 
