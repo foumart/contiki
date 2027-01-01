@@ -4,7 +4,7 @@
    python pic2dgr.py picture index.php [title] [gamma] [preview.png]
                      [--dither N] [--strength N] [--saturation X]
                      [--contrast X] [--hue X] [--skip N,N] [--b2d [EXE] [--palette N]]
-                     [--cells] [--gr]
+                     [--cells] [--gr] [--mix]
 
 The page is a PHP file with two versions of the picture. A browser that
 sends DGR16 in its user agent gets 16 colors and all 48 rows. An older one
@@ -32,8 +32,13 @@ bmp2dhr; the one that comes with buckshot shows half of the picture.
 --gr makes a 40x48 lo-res page (<gr16>) for browsers with GR16 in their user
 agent, with the same settings but no --b2d. The others get black and white.
 
-An 80x48 picture (40x48 with --gr) is used as it is, a pixel per cell. --cells does the same
-with a narrower one, 48 high and an even width. Needs Pillow.
+--mix makes a picture of 40 rows with four lines of text below it, for browsers
+with MIX in their user agent. Write the text, links and forms into the page
+where it says so. Not with --b2d. The others get the black and white picture
+without the text.
+
+An 80x48 picture (40x48 with --gr, 40 high with --mix) is used as it is, a pixel per cell. --cells does the same
+with a narrower one of the same height and an even width. Needs Pillow.
 
 Black and white: a text line per screen row, a hex digit per 2x2 cells, bit
 3 left-top, bit 2 left-bottom, bit 1 right-top, bit 0 right-bottom, 1 is
@@ -51,6 +56,7 @@ import tempfile
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
 COLS = 80
+ROWS = 48
 CELL = (4 / 80) / (3 / 48)  # width / height of one cell on a 4:3 screen
 # Error diffusion by b2d's numbers: divisor, then (dx, dy, weight).
 DITHERS = {
@@ -82,8 +88,8 @@ def load(path):
 
 
 def fit(im, rows, cells=False):
-    if cells or im.size == (COLS, 48):  # drawn for the screen: a pixel per cell
-        return im if rows == 48 else im.resize((2 * round(im.width * rows / 96), rows), Image.LANCZOS)
+    if cells or im.size == (COLS, ROWS):  # drawn for the screen: a pixel per cell
+        return im if rows == ROWS else im.resize((2 * round(im.width * rows / ROWS / 2), rows), Image.LANCZOS)
     scale = min(rows / im.height, COLS * CELL / im.width)
     h = max(1, min(rows, round(im.height * scale)))
     w = max(2, min(COLS, 2 * round(im.width * scale / CELL / 2)))
@@ -101,7 +107,7 @@ def spread(a, x, y, err, dither=4, strength=100):
 
 def tune(im, saturation, contrast, cells=False):
     """The color picture at its cell size, black and white stretched to full."""
-    im = fit(ImageOps.autocontrast(im, cutoff=1), 48, cells)
+    im = fit(ImageOps.autocontrast(im, cutoff=1), ROWS, cells)
     if saturation != 1:
         im = ImageEnhance.Color(im).enhance(saturation)
     if contrast != 1:
@@ -170,7 +176,7 @@ def color_cells(im, gamma, dither, strength, hue, skip=()):
             row.append(c)
             spread(a, x, y, [p - q for p, q in zip(v, pal[c])], dither, strength)
         out.append(row)
-    return center(out, 48, 0)
+    return center(out, ROWS, 0)
 
 
 def b2d_cells(im, gamma, exe, dither, palette, strength):
@@ -216,7 +222,7 @@ def encode(top, bottom, aux):
     raise ValueError("no code for colors %d, %d" % (top, bottom))
 
 
-def page(color, bw, title, gr=False):
+def page(color, bw, title, gr=False, mix=False):
     text = title.replace("&", "").replace("<", "").replace("?>", "")
     text = text.encode("ascii", "ignore").decode()
     if gr:
@@ -230,6 +236,11 @@ def page(color, bw, title, gr=False):
                  "   white. A word holds up to 39 characters in the 40-column browser, so each row",
                  "   is sent in four pieces. <gr> before <dgr> tells that browser it is color. */"]
         word, tag, end = "DGR16", "<gr><dgr>", "\\n"
+    if mix:
+        about = ["/* Made by pic2dgr.py --mix. A browser with MIX in its user agent gets 16 colors",
+                 "   and four lines of text, others black and white. Each string is one of the 20",
+                 "   picture rows as raw bytes in hex. <gr2> tells the browser that text follows. */"]
+        word, tag = " MIX ", "<gr2><gr16>" if gr else "<gr2><dgr>"
     out = ["<?php"] + about + [
            "$agent = isset($_SERVER['HTTP_USER_AGENT']) ? $_SERVER['HTTP_USER_AGENT'] : '';",
            "header('Content-Type: text/html; charset=iso-8859-1');",
@@ -237,12 +248,15 @@ def page(color, bw, title, gr=False):
            "header('Vary: User-Agent');",
            "?>", "<html>", "<head>", "<title>%s</title>" % text, "</head>", "<body>",
            "<?php if (strpos($agent, '%s') !== false) {" % word, "echo '%s';" % tag, "foreach (array("]
-    for y in range(0, 48, 2):
+    for y in range(0, len(color), 2):
         h = "".join("%02x" % encode(color[y][x], color[y + 1][x], not gr and x % 2 == 0)
                     for x in range(len(color[y])))
         out.append("'%s'," % h)
     out += [") as $row) {", "  echo implode(' ', str_split(pack('H*', $row), 20)), \"%s\";" % end, "}",
             "} else { ?>", "<dgr>"]
+    if mix:
+        out[-2:-1] = ["?>", "<?php /* four lines of text, links and forms */ ?>",
+                      "%s<br>" % text, '<a href="/">Home</a>', "<?php } else { ?>"]
     out += [l + "<br>" for l in bw]
     return "\n".join(out + ["<?php } ?>", "</body>", "</html>", ""])
 
@@ -255,7 +269,7 @@ def color_list(text):
 
 
 def main():
-    global COLS, CELL
+    global COLS, CELL, ROWS
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("picture")
@@ -273,20 +287,25 @@ def main():
     ap.add_argument("--strength", type=int, default=100, choices=range(101), metavar="N")
     ap.add_argument("--cells", action="store_true")
     ap.add_argument("--gr", action="store_true")
+    ap.add_argument("--mix", action="store_true")
     a = ap.parse_args()
     if a.gr and a.b2d:
         ap.error("--gr does not work with --b2d")
+    if a.mix and a.b2d:
+        ap.error("--mix does not work with --b2d")
+    if a.mix:
+        ROWS = 40
     if a.dither == 9 and not a.b2d:
         ap.error("--dither 9 needs --b2d")
     picture = plain = load(a.picture)
     if a.gr:
         COLS, CELL = 40, CELL * 2
-        if picture.size == (80, 48):  # drawn for double lo-res
-            picture = picture.resize((40, 48), Image.BOX)
-        elif a.cells or picture.size == (40, 48):  # the fallback has twice the columns
+        if picture.size == (80, ROWS):  # drawn for double lo-res
+            picture = picture.resize((40, ROWS), Image.BOX)
+        elif a.cells or picture.size == (40, ROWS):  # the fallback has twice the columns
             plain = picture.resize((picture.width * 2, picture.height), Image.NEAREST)
-    if a.cells and (picture.height != 48 or picture.width > COLS or picture.width % 2):
-        ap.error("--cells needs a picture 48 high, at most %d wide, an even width" % COLS)
+    if a.cells and (picture.height != ROWS or picture.width > COLS or picture.width % 2):
+        ap.error("--cells needs a picture %d high, at most %d wide, an even width" % (ROWS, COLS))
     tuned = tune(picture, a.saturation, a.contrast, a.cells)
     if a.b2d:
         cells = b2d_cells(tuned, a.gamma or 1.0, a.b2d, a.dither, a.palette, a.strength)
@@ -294,11 +313,11 @@ def main():
         cells = color_cells(tuned, a.gamma or 0.8, a.dither, a.strength, a.hue, a.skip)
     width, COLS, CELL = COLS, 80, (4 / 80) / (3 / 48)
     with open(a.page, "w", encoding="ascii", newline="\n") as f:
-        f.write(page(cells, bw_lines(plain, 0.8, a.cells), a.title, a.gr))
+        f.write(page(cells, bw_lines(plain, 0.8, a.cells), a.title, a.gr, a.mix))
     if a.preview:
-        im = Image.new("RGB", (width, 48))
+        im = Image.new("RGB", (width, ROWS))
         im.putdata([PALETTE[c] for r in cells for c in r])
-        im.resize((640, 480), Image.NEAREST).save(a.preview)
+        im.resize((640, ROWS * 10), Image.NEAREST).save(a.preview)
 
 
 if __name__ == "__main__":

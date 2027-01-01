@@ -51,7 +51,9 @@
 #if WITH_80COL
 #define MOUSE_CONF_XTOC(x) ((x) / 14)
 #else
-#define MOUSE_CONF_XTOC(x) ((x) / 28)
+/* The text below a double lo-res picture has 80 columns (RD80VID). */
+#define MOUSE_CONF_XTOC(x) ((*(volatile unsigned char *)0xC01F & 0x80) ? \
+                            (x) / 14 : (x) / 28)
 #endif
 #define MOUSE_CONF_YTOC(y) ((y) / 40)
 
@@ -81,6 +83,9 @@
 
 #if WITH_80COL
 #define WWW_CONF_WEBPAGE_WIDTH  80
+/* Links and forms of a page. The default of 2000 leaves too little memory
+   for the network driver. */
+#define WWW_CONF_PAGEATTRIB_SIZE 1800
 #else
 #define WWW_CONF_WEBPAGE_WIDTH  40
 #endif

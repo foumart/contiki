@@ -82,6 +82,19 @@ static unsigned char gr_armed;
 static unsigned char gr_pressed;
 static unsigned char gr_quiet;
 static unsigned char home_page;
+/* <gr2> right before <dgr> or <gr16>: the picture has MIX_ROWS text rows, and
+   the rest of the page is normal text, with links and forms, in the last four
+   lines of the screen. */
+static unsigned char mixed;
+#define MIX_ROWS 20
+/* A y position below the screen: the widget is not drawn. */
+#define OFFSCREEN 64
+#ifdef WITH_80COL
+#define PAGE_X 0
+#else /* WITH_80COL */
+/* The four lines below a double lo-res picture are in the middle of 80. */
+#define PAGE_X webpagelabel.x
+#endif /* WITH_80COL */
 static struct etimer gr_timer;
 
 #define GR_SOFT(addr) ((*(volatile uint8_t *)(addr)) = 0)
@@ -120,15 +133,15 @@ gr_silence(void)
 static void
 gr_leave(void)
 {
-  if(gr_showing) {
-    if(gr_showing == 3) {
-      GR_SOFT(0xC05F); /* AN3 on: double resolution off */
-    }
+  if(gr_showing || mixed) {
+    GR_SOFT(0xC05F); /* AN3 on: double resolution off */
     GR_SOFT(0xC051); /* TXTSET */
 #ifdef WITH_80COL
     videomode(VIDEOMODE_80COL);
 #else /* WITH_80COL */
+    GR_SOFT(0xC000); /* 80STORE off */
     GR_SOFT(0xC00C); /* 80COL off */
+    *(unsigned char *)0x21 = 40; /* WNDWDTH */
 #endif /* WITH_80COL */
     /* The picture is still in screen memory; the window redraw does not
        cover every cell. */
@@ -136,6 +149,7 @@ gr_leave(void)
     clrscr();
     GR_MOUSE_SHOW();
     gr_showing = 0;
+    mixed = 0;
   }
   if(gr_quiet) {
     gr_quiet = 0;
@@ -169,11 +183,14 @@ gr_enter(void)
   } else {
 #ifdef WITH_80COL
     /* Lo-res is the 40-column page in main memory. Drop 80-column video
-       or the picture is read from the wrong half of the screen. */
-    GR_SOFT(0xC00C);
+       or the picture is read from the wrong half of the screen. <gr16>
+       fills main memory, and its four text lines need 80 columns. */
+    if(!mixed) {
+      GR_SOFT(0xC00C);
+    }
 #endif /* WITH_80COL */
   }
-  if(mode == 2) {
+  if(mode == 2 || mixed) {
     GR_SOFT(0xC053); /* mixed: bottom four rows stay text */
   } else {
     GR_SOFT(0xC052); /* full graphics */
@@ -229,9 +246,12 @@ htmlparser_graphics(unsigned char mode)
 #ifndef WITH_80COL
   unsigned char color;
 
-  /* <gr> right before <dgr> announces 16 colors. */
-  color = gr_pending == 1;
+  /* <gr> or <gr2> right before <dgr> announces 16 colors. */
+  color = mode == 3 && (gr_pending == 1 || gr_pending == 2);
 #endif /* WITH_80COL */
+  if(mode >= 3 && gr_pending == 2) {
+    mixed = 1;
+  }
   if(mode >= 1 && mode <= 4) {
     gr_pending = mode;
   }
@@ -503,6 +523,15 @@ start_loading(void)
   pagey = 0;
   newlines = 0;
   webpageptr = webpage;
+#ifdef __APPLE2__
+  /* mix_text() moves these. */
+#ifndef WITH_80COL
+  webpagelabel.x = 0;
+#endif /* WITH_80COL */
+  webpagelabel.y = 3;
+  webpagelabel.h = WWW_CONF_WEBPAGE_HEIGHT;
+  statustext.y = WWW_CONF_WEBPAGE_HEIGHT + 4;
+#endif /* __APPLE2__ */
 
   clear_page();
 }
@@ -713,8 +742,47 @@ static void
 dgr_draw(void)
 {
   GR_MOUSE_HIDE();
-  dgr_rows(0, 24);
+  dgr_rows(0, mixed ? MIX_ROWS : 24);
   GR_MOUSE_SHOW();
+}
+
+/* The picture of a mixed page is complete: the rest of the page is text, and
+   CTK handles the mouse and the keys again. The bars stay hidden. */
+static void
+mix_text(void)
+{
+#ifndef WITH_80COL
+  unsigned char *line;
+
+  if(gr_showing == 4) {
+    mixed = 2; /* the <br> of the last row is still to come */
+  } else {
+    /* Double lo-res makes the text lines 80 columns wide, and cputc follows:
+       put the 40 columns of the page in the middle. */
+    __asm__("php");
+    __asm__("sei");
+    GR_SOFT(0xC001); /* 80STORE on, stays on for cputc */
+    for(line = (unsigned char *)0x650; line < (unsigned char *)0x800; line += 0x80) {
+      GR_SOFT(0xC055); /* aux */
+      memset(line, 0xa0, 40);
+      GR_SOFT(0xC054);
+      memset(line, 0xa0, 40);
+    }
+    __asm__("plp");
+    *(unsigned char *)0x21 = 80; /* WNDWDTH */
+    webpagelabel.x = 20;
+  }
+#endif /* WITH_80COL */
+  gr_showing = 0;
+  gr_quiet = 0;
+  home_page = 0;
+  y = 0;
+  ctk_mode_set(CTK_MODE_NORMAL);
+  ctk_window_clear(&mainwindow);
+  CTK_WIDGET_ADD(&mainwindow, &webpagelabel);
+  webpagelabel.y = MIX_ROWS;
+  webpagelabel.h = 4;
+  statustext.y = OFFSCREEN;
 }
 
 /* A picture row is complete: show it and start the next one in its place. */
@@ -765,6 +833,9 @@ end_page(char *status, void *focus)
       gr_enter();
     }
     return;
+  }
+  if(mixed) {
+    focus = NULL; /* the buttons are hidden */
   }
 #endif /* __APPLE2__ */
   show_statustext(status);
@@ -1034,6 +1105,14 @@ PROCESS_THREAD(www_process, ev, data)
       if(ev != ctk_signal_widget_activate) {
 	continue;
       }
+    }
+#endif /* __APPLE2__ */
+
+#ifdef __APPLE2__
+    /* Esc is the Back button of a mixed page. */
+    if(mixed && ev == ctk_signal_keypress && (char)(size_t)data == CH_ESC) {
+      ev = ctk_signal_widget_activate;
+      w = (struct ctk_widget *)&backbutton;
     }
 #endif /* __APPLE2__ */
 
@@ -1331,7 +1410,7 @@ add_pagewidget(char *text, unsigned char size, char *attrib, unsigned char type,
       struct linkattrib *linkptr =
 	(struct linkattrib *)add_pageattrib(sizeof(struct linkattrib) /* incl 1 attrib char */ + attriblen);
       if(linkptr != NULL) {
-	CTK_HYPERLINK_NEW(&linkptr->hyperlink, x, y + 3, size, wptr, linkptr->url);
+	CTK_HYPERLINK_NEW(&linkptr->hyperlink, PAGE_X + x, y + webpagelabel.y, size, wptr, linkptr->url);
 	strcpy(linkptr->url, attrib);
 	CTK_WIDGET_SET_FLAG(&linkptr->hyperlink, CTK_WIDGET_FLAG_MONOSPACE);
 	CTK_WIDGET_ADD(&mainwindow, &linkptr->hyperlink);
@@ -1343,7 +1422,7 @@ add_pagewidget(char *text, unsigned char size, char *attrib, unsigned char type,
       struct submitattrib *submitptr =
 	(struct submitattrib *)add_pageattrib(sizeof(struct submitattrib) /* incl 1 attrib char */ + attriblen);
       if(submitptr != NULL) {
-	CTK_BUTTON_NEW((struct ctk_button *)&submitptr->button, x, y + 3, size, wptr);
+	CTK_BUTTON_NEW((struct ctk_button *)&submitptr->button, PAGE_X + x, y + webpagelabel.y, size, wptr);
 	add_forminput((struct inputattrib *)submitptr);
 	submitptr->formptr = formptr;
 	strcpy(submitptr->name, attrib);
@@ -1357,7 +1436,7 @@ add_pagewidget(char *text, unsigned char size, char *attrib, unsigned char type,
 	(struct textattrib *)add_pageattrib(sizeof(struct textattrib) /* incl 1 attrib char */ + attriblen
 					    + (size ? WWW_CONF_MAX_INPUTVALUELEN : strlen(text)) + 1);
       if(textptr != NULL) {
-	CTK_TEXTENTRY_NEW((struct ctk_textentry *)&textptr->textentry, x, y + 3, size, 1,
+	CTK_TEXTENTRY_NEW((struct ctk_textentry *)&textptr->textentry, PAGE_X + x, y + webpagelabel.y, size, 1,
 	  textptr->name + attriblen + 1, WWW_CONF_MAX_INPUTVALUELEN);
 	add_forminput((struct inputattrib *)textptr);
 	textptr->formptr = formptr;
@@ -1402,6 +1481,10 @@ htmlparser_newline(void)
   if(gr_showing == 4 && x == 0) {
     return;
   }
+  if(mixed == 2) {
+    mixed = 1;
+    return;
+  }
 #endif /* __APPLE2__ && !WITH_80COL */
   if(++newlines > 2) {
     return;
@@ -1422,6 +1505,13 @@ htmlparser_newline(void)
   x = 0;
 #ifdef __APPLE2__
   dgr_row_done(y - 1);
+#ifdef WITH_80COL
+  if(mixed && gr_showing && y == MIX_ROWS) {
+#else /* WITH_80COL */
+  if(mixed && gr_showing && y == (dgr_color ? 2 * MIX_ROWS : MIX_ROWS)) {
+#endif /* WITH_80COL */
+    mix_text();
+  }
 #endif /* __APPLE2__ */
 
 #ifdef WITH_PETSCII
@@ -1431,10 +1521,10 @@ htmlparser_newline(void)
 
 #ifdef __APPLE2__
 #ifdef WITH_80COL
-  if(y == (gr_showing >= 3 ? 24 : WWW_CONF_WEBPAGE_HEIGHT)) {
+  if(y == (gr_showing >= 3 ? 24 : webpagelabel.h)) {
 #else /* WITH_80COL */
   /* A row of a color picture is two lines. */
-  if(y == (gr_showing >= 3 ? (dgr_color ? 48 : 24) : WWW_CONF_WEBPAGE_HEIGHT)) {
+  if(y == (gr_showing >= 3 ? (dgr_color ? 48 : 24) : webpagelabel.h)) {
 #endif /* WITH_80COL */
 #else /* __APPLE2__ */
   if(y == WWW_CONF_WEBPAGE_HEIGHT) {
