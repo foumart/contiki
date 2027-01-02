@@ -330,12 +330,16 @@ static struct ctk_button gobutton =
   {TOP_BUTTON(WWW_CONF_WEBPAGE_WIDTH - 4, 2, "Go")};
 
 #ifdef __APPLE2__
-/* The buttons below the picture of a mixed page after an error. */
+/* The buttons below the picture of a mixed page after an error. Return is the first
+   and Esc the second, see ERROR_VIEW. */
 static struct ctk_button refreshbutton =
-  {CTK_BUTTON(0, MIX_ROWS + 2, 7, "Refresh")};
+  {CTK_BUTTON(0, MIX_ROWS + 2, 9, "Try Again")};
 static struct ctk_button exitbutton =
-  {CTK_BUTTON(11, MIX_ROWS + 2, 4, "Exit")};
+  {CTK_BUTTON(13, MIX_ROWS + 2, 15, "Exit to browser")};
 #endif /* __APPLE2__ */
+
+/* Only end_error() puts the status line there. */
+#define ERROR_VIEW (statustext.y == MIX_ROWS)
 
 static struct ctk_separator sep1 =
   {CTK_SEPARATOR(0, 2, WWW_CONF_WEBPAGE_WIDTH)};
@@ -1352,7 +1356,11 @@ PROCESS_THREAD(www_process, ev, data)
     if(ev == ctk_signal_keypress) {
       linkkey = (unsigned char)(size_t)data;
       w = NULL;
-      if(linkkey == KEY_RELOAD) {
+      if(linkkey == KEY_RELOAD
+#ifdef __APPLE2__
+	 || (linkkey == CH_ENTER && ERROR_VIEW)
+#endif /* __APPLE2__ */
+	 ) {
 	w = (struct ctk_widget *)&gobutton;
 #if WWW_CONF_HISTORY_SIZE > 0
       } else if(linkkey == KEY_FORWARD && history_forward != 0) {
@@ -1364,6 +1372,11 @@ PROCESS_THREAD(www_process, ev, data)
 #endif /* __APPLE2__ */
 		 )) {
 	w = (struct ctk_widget *)&backbutton;
+#ifdef __APPLE2__
+	if(ERROR_VIEW) {
+	  w = (struct ctk_widget *)&exitbutton;
+	}
+#endif /* __APPLE2__ */
 #endif /* WWW_CONF_HISTORY_SIZE > 0 */
       }
       if(w != NULL) {

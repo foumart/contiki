@@ -1599,6 +1599,17 @@ uip_process(uint8_t flag)
       UIP_APPCALL();
       goto appsend;
     }
+    /* An answer with other numbers belongs to an old connection: a router in
+       between took a port again that the server still remembers. The RST makes
+       the server forget it, and the SYN goes out again (RFC 793, page 66):
+       the first time at once, then with the next tick. */
+    if(!(uip_flags & UIP_ACKDATA)) {
+      uip_connr->timer = 0;
+      if(uip_connr->nrtx++ == 0) {
+        tcpip_poll_tcp(uip_connr);
+      }
+      goto reset;
+    }
     /* Inform the application that the connection failed */
     uip_flags = UIP_ABORT;
     UIP_APPCALL();

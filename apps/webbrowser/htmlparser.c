@@ -298,7 +298,7 @@ htmlparser_init(void)
 }
 /*-----------------------------------------------------------------------------------*/
 static char
-lowercase(char c)
+lowercase(void)
 {
   /* XXX: This is a *brute force* approach to lower-case
      converting and should *not* be used anywhere else! It
@@ -713,7 +713,7 @@ parse_word(void)
       } else {
 	/* Keep track of the name of the tag, but convert it to
 	   lower case. */
-	s.tag[s.tagptr] = lowercase(c);
+	s.tag[s.tagptr] = lowercase();
 	++s.tagptr;
 	/* Check if the ->tag field is full. If so, we just eat up
 	   any data left in the tag. */
@@ -768,7 +768,7 @@ parse_word(void)
 	endtagfound();
 	break;
       } else {
-	s.tagattr[s.tagattrptr] = lowercase(c);
+	s.tagattr[s.tagattrptr] = lowercase();
 	++s.tagattrptr;
 	/* Check if the "tagattr" field is full. If so, we just eat
 	   up any data left in the tag. */
@@ -791,7 +791,7 @@ parse_word(void)
 	parse_tag();
 	break;
       } else {
-	s.tagattr[0] = lowercase(c);
+	s.tagattr[0] = lowercase();
 	s.tagattrptr = 1;
 	s.minorstate = MINORSTATE_TAGATTR;
 	break;
