@@ -56,6 +56,7 @@
 #include "program-handler.h"
 #endif /* WWW_CONF_WITH_WGET */
 
+#include "ctk/ctk-draw.h"
 #include "webclient.h"
 #include "htmlparser.h"
 #include "http-strings.h"
@@ -80,13 +81,17 @@ static unsigned char gr_pending;
 static unsigned char gr_showing;
 static unsigned char gr_armed;
 static unsigned char gr_pressed;
-static unsigned char gr_quiet;
 static unsigned char home_page;
 /* <gr2> right before <dgr> or <gr16>: the picture has MIX_ROWS text rows, and
    the rest of the page is normal text, with links and forms, in the last four
    lines of the screen. */
 static unsigned char mixed;
 #define MIX_ROWS 20
+/* A link on a mixed page was followed: its picture and text stay on the screen
+   until the next page arrives. gr_held is 1 then, and gr_showing has the mode
+   of the picture again, which gr_kept remembers. */
+static unsigned char gr_held;
+static unsigned char gr_kept;
 /* A y position below the screen: the widget is not drawn. */
 #define OFFSCREEN 64
 #ifdef WITH_80COL
@@ -103,6 +108,7 @@ static void gr_leave(void);
 static void gr_enter(void);
 static unsigned char gr_poll(void);
 static void redraw_window(void);
+static void gr_release(void);
 static void dgr_draw(void);
 #ifndef WITH_80COL
 static unsigned char dgr_color;
@@ -124,10 +130,7 @@ static unsigned char dgr_first;
 static void
 gr_silence(void)
 {
-  if(!gr_quiet) {
-    gr_quiet = 1;
-    ctk_mode_set(CTK_MODE_EXTERNAL);
-  }
+  ctk_mode_set(CTK_MODE_EXTERNAL);
 }
 
 static void
@@ -151,15 +154,20 @@ gr_leave(void)
     gr_showing = 0;
     mixed = 0;
   }
-  if(gr_quiet) {
-    gr_quiet = 0;
-    ctk_mode_set(CTK_MODE_NORMAL);
-  }
-  gr_pending = 0;
-  gr_armed = 0;
-  gr_pressed = 0;
+  ctk_mode_set(CTK_MODE_NORMAL);
 }
 
+/* Look for a key or the button from now on: gr_poll(). */
+static void
+gr_watch(void)
+{
+  gr_silence();
+  gr_armed = 0;
+  gr_pressed = 0;
+  etimer_set(&gr_timer, CLOCK_SECOND / 8);
+}
+
+/* Show the picture that gr_pending, which is not 0, announced. */
 static void
 gr_enter(void)
 {
@@ -167,10 +175,6 @@ gr_enter(void)
 
   mode = gr_pending;
   gr_pending = 0;
-  if(mode < 1 || mode > 4) {
-    return;
-  }
-  gr_silence();
   GR_SOFT(0xC010); /* clear the keyboard strobe */
   GR_SOFT(0xC054); /* page 1 */
   GR_SOFT(0xC056); /* lo-res, not hi-res */
@@ -196,10 +200,8 @@ gr_enter(void)
     GR_SOFT(0xC052); /* full graphics */
   }
   GR_SOFT(0xC050); /* TXTCLR */
-  gr_showing = mode;
-  gr_armed = 0;
-  gr_pressed = 0;
-  etimer_set(&gr_timer, CLOCK_SECOND / 8);
+  gr_showing = gr_kept = mode;
+  gr_watch();
 }
 
 /* 1 when a key is pressed or the mouse button is released. Acting on the
@@ -215,13 +217,15 @@ gr_poll(void)
   }
   key = *(volatile uint8_t *)0xC000;
 #ifdef WITH_MOUSE
-  down = mouse_buttons() != 0;
+  /* Esc is enough to leave a mixed page while it loads. */
+  down = !mixed && mouse_buttons() != 0;
 #else /* WITH_MOUSE */
   down = 0;
 #endif /* WITH_MOUSE */
-  /* Ignore a button or key that was already down when the page flipped. */
+  /* Ignore a button or key that was already down when the page flipped.
+     $C010 forgets the key and tells if one is still down. */
   if(!gr_armed) {
-    if(!down && (key & 0x80) == 0) {
+    if(!down && (*(volatile uint8_t *)0xC010 & 0x80) == 0) {
       gr_armed = 1;
     }
     return 0;
@@ -250,13 +254,14 @@ htmlparser_graphics(unsigned char mode)
   /* <gr> or <gr2> right before <dgr> announces 16 colors. */
   color = mode == 3 && (gr_pending == 1 || gr_pending == 2);
 #endif /* WITH_80COL */
+  if(mode != 2 && (gr_pending != 2 || mode != gr_showing)) {
+    gr_release();
+  }
   if(mode >= 3 && gr_pending == 2) {
     mixed = 1;
   }
-  if(mode >= 1 && mode <= 4) {
-    gr_pending = mode;
-  }
-  if(mode >= 3 && !gr_showing) {
+  gr_pending = mode;
+  if(mode >= 3 && (gr_held || !gr_showing)) {
     /* The picture is drawn from the page buffer without a window, and
        its digits must not get word gaps. Show it now and fill in rows
        as they arrive. */
@@ -266,7 +271,10 @@ htmlparser_graphics(unsigned char mode)
     dgr_color = 0;
     dgr_first = 0;
 #endif /* WITH_80COL */
-    dgr_draw();
+    if(!gr_held) {
+      dgr_draw();
+    }
+    gr_held = 0; /* the new rows replace the old ones */
 #ifndef WITH_80COL
     dgr_color = color;
 #endif /* WITH_80COL */
@@ -299,19 +307,24 @@ static char webpage[WWW_CONF_WEBPAGE_WIDTH *
 /* The CTK widgets for the main window. */
 static struct ctk_window mainwindow;
 
+/* A button of the top line: show_buttons() puts it in the window. */
+#define TOP_BUTTON(x, w, text) \
+  NULL, &mainwindow, x, 0, CTK_WIDGET_BUTTON, w, 1, \
+  CTK_WIDGET_FLAG_INITIALIZER(0) text
+
 #if WWW_CONF_HISTORY_SIZE > 0
 static struct ctk_button backbutton =
-  {CTK_BUTTON(0, 0, 4, "Back")};
+  {TOP_BUTTON(0, 4, "Back")};
 static struct ctk_button downbutton =
-  {CTK_BUTTON(10, 0, 4, "Down")};
+  {TOP_BUTTON(10, 4, "Down")};
 #else /* WWW_CONF_HISTORY_SIZE > 0 */
 static struct ctk_button downbutton =
-  {CTK_BUTTON(0, 0, 4, "Down")};
+  {TOP_BUTTON(0, 4, "Down")};
 #endif /* WWW_CONF_HISTORY_SIZE > 0 */
 static struct ctk_button stopbutton =
-  {CTK_BUTTON(WWW_CONF_WEBPAGE_WIDTH - 16, 0, 4, "Stop")};
+  {TOP_BUTTON(WWW_CONF_WEBPAGE_WIDTH - 16, 4, "Stop")};
 static struct ctk_button gobutton =
-  {CTK_BUTTON(WWW_CONF_WEBPAGE_WIDTH - 4, 0, 2, "Go")};
+  {TOP_BUTTON(WWW_CONF_WEBPAGE_WIDTH - 4, 2, "Go")};
 
 static struct ctk_separator sep1 =
   {CTK_SEPARATOR(0, 2, WWW_CONF_WEBPAGE_WIDTH)};
@@ -364,7 +377,8 @@ static struct ctk_button wgetyesbutton =
 #if WWW_CONF_HISTORY_SIZE > 0
 /* The char arrays that hold the history of visited URLs. */
 static char history[WWW_CONF_HISTORY_SIZE][WWW_CONF_MAX_URLLEN];
-static unsigned char history_last;
+/* The entry that is written next. */
+static char *history_next = history[0];
 #endif /* WWW_CONF_HISTORY_SIZE > 0 */
 
 struct linkattrib {
@@ -421,6 +435,7 @@ static struct inputattrib *currptr;
 static char *webpageptr;
 static unsigned char x, y;
 static unsigned char loading;
+static unsigned char more; /* 1: the page did not fit, Down shows the rest */
 static unsigned char linkkey;
 static unsigned short firsty, pagey;
 static unsigned char newlines;
@@ -441,6 +456,13 @@ AUTOSTART_PROCESSES(&www_process);
 static void formsubmit(struct inputattrib *trigger);
 
 /*-----------------------------------------------------------------------------------*/
+/* Saves the code of passing the window each time. */
+static void
+add_widget(void *widget)
+{
+  CTK_WIDGET_ADD(&mainwindow, widget);
+}
+/*-----------------------------------------------------------------------------------*/
 /* make_window()
  *
  * Creates the web browser's window.
@@ -448,18 +470,12 @@ static void formsubmit(struct inputattrib *trigger);
 static void
 make_window(void)
 {
-#if WWW_CONF_HISTORY_SIZE > 0
-  CTK_WIDGET_ADD(&mainwindow, &backbutton);
-#endif /* WWW_CONF_HISTORY_SIZE > 0 */
-  CTK_WIDGET_ADD(&mainwindow, &downbutton);
-  CTK_WIDGET_ADD(&mainwindow, &stopbutton);
-  CTK_WIDGET_ADD(&mainwindow, &gobutton);
-  CTK_WIDGET_ADD(&mainwindow, &urlentry);
-  CTK_WIDGET_ADD(&mainwindow, &sep1);
-  CTK_WIDGET_ADD(&mainwindow, &webpagelabel);
+  add_widget(&urlentry);
+  add_widget(&sep1);
+  add_widget(&webpagelabel);
   CTK_WIDGET_SET_FLAG(&webpagelabel, CTK_WIDGET_FLAG_MONOSPACE);
-  CTK_WIDGET_ADD(&mainwindow, &sep2);
-  CTK_WIDGET_ADD(&mainwindow, &statustext);
+  add_widget(&sep2);
+  add_widget(&statustext);
 
   pageattribptr = pageattribs;
 }
@@ -472,6 +488,70 @@ static void
 redraw_window(void)
 {
   ctk_window_redraw(&mainwindow);
+}
+/*-----------------------------------------------------------------------------------*/
+#if WWW_CONF_HISTORY_SIZE > 0
+/* The history entry that the Back button opens. It may be empty. */
+static char *
+history_prev(void)
+{
+  if(history_next == history[0]) {
+    return history[WWW_CONF_HISTORY_SIZE - 1];
+  }
+  return history_next - WWW_CONF_MAX_URLLEN;
+}
+#endif /* WWW_CONF_HISTORY_SIZE > 0 */
+/*-----------------------------------------------------------------------------------*/
+static struct ctk_widget *buttons;
+
+static void
+add_button(struct ctk_button *button)
+{
+  button->next = buttons;
+  buttons = (struct ctk_widget *)button;
+}
+/*-----------------------------------------------------------------------------------*/
+/* show_buttons():
+ *
+ * Redraws the window with only those buttons in the top line that do something
+ * now: Stop while a page loads, else Go, and Down if the page goes on. They
+ * follow the URL in the list of widgets, after everything that belongs to the
+ * page. */
+static void
+show_buttons(void)
+{
+  buttons = NULL;
+#if WWW_CONF_HISTORY_SIZE > 0
+  if(*history_prev() != 0) {
+    add_button(&backbutton);
+  }
+#endif /* WWW_CONF_HISTORY_SIZE > 0 */
+  if(loading) {
+    add_button(&stopbutton);
+  } else {
+    if(more) {
+      add_button(&downbutton);
+      CTK_WIDGET_FOCUS(&mainwindow, &downbutton);
+    }
+    add_button(&gobutton);
+  }
+  urlentry.next = buttons;
+
+#if CTK_CONF_WINDOWS
+  ctk_desktop_redraw(NULL);
+#else /* CTK_CONF_WINDOWS */
+  ctk_mouse_hide();
+#ifdef __APPLE2__
+  if(!mixed) /* else this line is in the picture */
+#endif /* __APPLE2__ */
+  {
+    /* The buttons come back at once, not after the page. */
+    ctk_draw_clear(0, 1);
+    ctk_draw_window(&mainwindow, CTK_FOCUS_WINDOW, 0, 1, 0);
+  }
+  redraw_window();
+  ctk_mouse_show();
+#endif /* CTK_CONF_WINDOWS */
 }
 /*-----------------------------------------------------------------------------------*/
 static char *
@@ -507,25 +587,48 @@ clear_page(void)
   ctk_window_clear(&mainwindow);
   make_window();
   memset(webpage, 0, WWW_CONF_WEBPAGE_WIDTH * WWW_CONF_WEBPAGE_HEIGHT);
-  redraw_window();
+  show_buttons();
 }
 /*-----------------------------------------------------------------------------------*/
 static void
 show_url(void)
 {
   memcpy(editurl, url, WWW_CONF_MAX_URLLEN);
+#ifdef WITH_PETSCII
   strncpy(editurl, "http://", 7);
+#endif /* WITH_PETSCII */
   petsciiconv_topetscii(editurl + 7, WWW_CONF_MAX_URLLEN - 7);
   CTK_WIDGET_REDRAW(&urlentry);
 }
+/*-----------------------------------------------------------------------------------*/
+#ifdef __APPLE2__
+/* What arrives is not a picture like the one still on the screen. */
+static void
+gr_release(void)
+{
+  if(gr_held) {
+    gr_held = 0;
+    gr_leave();
+    redraw_window();
+  }
+}
+#endif /* __APPLE2__ */
 /*-----------------------------------------------------------------------------------*/
 static void
 start_loading(void)
 {
 #ifdef __APPLE2__
-  gr_leave();
+  gr_pending = 0;
+  if(mixed) {
+    gr_showing = gr_kept;
+    gr_held = 1;
+    gr_watch();
+  } else {
+    gr_leave();
+  }
 #endif /* __APPLE2__ */
   loading = 1;
+  more = 0;
 #ifdef __APPLE2__
   home_page = 0;
 #endif /* __APPLE2__ */
@@ -766,7 +869,7 @@ mix_text(void)
 
   if(gr_showing == 4) {
     mixed = 2; /* the <br> of the last row is still to come */
-  } else {
+  } else if(*(unsigned char *)0x21 != 80) { /* not set by the page before */
     /* Double lo-res makes the text lines 80 columns wide, and cputc follows:
        put the 40 columns of the page in the middle. */
     __asm__("php");
@@ -780,16 +883,17 @@ mix_text(void)
     }
     __asm__("plp");
     *(unsigned char *)0x21 = 80; /* WNDWDTH */
+  }
+  if(gr_showing == 3) {
     webpagelabel.x = 20;
   }
 #endif /* WITH_80COL */
   gr_showing = 0;
-  gr_quiet = 0;
   home_page = 0;
   y = 0;
   ctk_mode_set(CTK_MODE_NORMAL);
   ctk_window_clear(&mainwindow);
-  CTK_WIDGET_ADD(&mainwindow, &webpagelabel);
+  add_widget(&webpagelabel);
   webpagelabel.y = MIX_ROWS;
   webpagelabel.h = 4;
   statustext.y = OFFSCREEN;
@@ -862,10 +966,13 @@ blink(void)
   etimer_restart(&blink_timer);
 }
 /*-----------------------------------------------------------------------------------*/
+/* Nothing more arrives, whether the page is complete or not. */
 static void
-end_page(char *status, void *focus)
+end_page(char *status)
 {
+  loading = 0;
 #ifdef __APPLE2__
+  gr_release();
   if(gr_showing >= 3) {
     /* Picks up the last row, which may not have ended with a newline. */
     dgr_row_done(y);
@@ -883,17 +990,15 @@ end_page(char *status, void *focus)
     }
     return;
   }
-  if(mixed) {
-    focus = NULL; /* the buttons are hidden */
-  }
 #endif /* __APPLE2__ */
   if(blinklabel.w != 0) {
     etimer_set(&blink_timer, CLOCK_SECOND / 4); /* the shortest */
   }
   show_statustext(status);
   petsciiconv_topetscii(webpageptr - x, x);
-  CTK_WIDGET_FOCUS(&mainwindow, focus);
-  redraw_window();
+  /* No focus: keys must not reach the URL until it is clicked. */
+  CTK_WIDGET_FOCUS(&mainwindow, NULL);
+  show_buttons();
 #ifdef __APPLE2__
   /* The text page is the lo-res page. Flip after the window is drawn. */
   if(gr_pending) {
@@ -935,6 +1040,7 @@ open_url(void)
 
   /* Don't even try to go further if the URL is empty. */
   if(urlptr == url) {
+    end_page("");
     return;
   }
 
@@ -994,10 +1100,19 @@ open_url(void)
   /* The hostname we present in the hostname table, so we send out the
      initial GET request. */
   if(webclient_get(host, 80, file) == 0) {
-    show_statustext("Cannot connect");
+    end_page("Cannot connect");
   } else {
     show_statustext("Connecting...");
   }
+}
+/*-----------------------------------------------------------------------------------*/
+/* Opens the URL in "url" and shows it from the given line on. */
+static void
+open_page(unsigned short first)
+{
+  firsty = first;
+  start_loading();
+  open_url();
 }
 /*-----------------------------------------------------------------------------------*/
 /* set_link(link):
@@ -1052,11 +1167,12 @@ set_link(char *link)
 static void
 log_back(void)
 {
-  if(strncmp(url, history[(int)history_last], WWW_CONF_MAX_URLLEN) != 0) {
-    memcpy(history[(int)history_last], url, WWW_CONF_MAX_URLLEN);
-    ++history_last;
-    if(history_last >= WWW_CONF_HISTORY_SIZE) {
-      history_last = 0;
+  if(strncmp(url, history_next, WWW_CONF_MAX_URLLEN) != 0) {
+    memcpy(history_next, url, WWW_CONF_MAX_URLLEN);
+    if(history_next == history[WWW_CONF_HISTORY_SIZE - 1]) {
+      history_next = history[0];
+    } else {
+      history_next += WWW_CONF_MAX_URLLEN;
     }
   }
 }
@@ -1092,10 +1208,9 @@ PROCESS_THREAD(www_process, ev, data)
   PROCESS_BEGIN();
 
   /* Create the main window. */
-  memset(webpage, 0, sizeof(webpage));
   ctk_window_new(&mainwindow, WWW_CONF_WEBPAGE_WIDTH,
 		 WWW_CONF_WEBPAGE_HEIGHT+5, "Web browser");
-  make_window();
+  clear_page();
 #ifdef WWW_CONF_HOMEPAGE
   strncpy(editurl, WWW_CONF_HOMEPAGE, sizeof(editurl));
 #endif /* WWW_CONF_HOMEPAGE */
@@ -1136,22 +1251,19 @@ PROCESS_THREAD(www_process, ev, data)
     PROCESS_WAIT_EVENT();
 
 #ifdef __APPLE2__
-    if(gr_showing) {
-      if(ev == tcpip_event) {
-	webclient_appcall(data);
-      } else if(ev == ctk_signal_window_close ||
+    if(gr_showing && ev != tcpip_event && ev != resolv_event_found) {
+      if(ev == ctk_signal_window_close ||
 		ev == PROCESS_EVENT_EXIT) {
-	gr_leave();
 	quit();
       } else if(gr_poll()) {
 	/* Leave the picture through the Back button below. */
-	gr_leave();
+	if(!mixed) {
+	  gr_leave();
+	}
 	ev = ctk_signal_widget_activate;
 	w = (struct ctk_widget *)&backbutton;
       } else {
-	if(gr_showing) {
-	  etimer_reset(&gr_timer);
-	}
+	etimer_reset(&gr_timer);
 	continue;
       }
       if(ev != ctk_signal_widget_activate) {
@@ -1192,37 +1304,25 @@ PROCESS_THREAD(www_process, ev, data)
     } else if(ev == ctk_signal_widget_activate) {
       if(w == (struct ctk_widget *)&gobutton ||
 	 w == (struct ctk_widget *)&urlentry) {
-	start_loading();
-	firsty = 0;
 #if WWW_CONF_HISTORY_SIZE > 0
 	log_back();
 #endif /* WWW_CONF_HISTORY_SIZE > 0 */
 	memcpy(url, editurl, WWW_CONF_MAX_URLLEN);
 	petsciiconv_toascii(url, WWW_CONF_MAX_URLLEN);
-	open_url();
-	CTK_WIDGET_FOCUS(&mainwindow, &gobutton);
+	open_page(0);
 #if WWW_CONF_HISTORY_SIZE > 0
       } else if(w == (struct ctk_widget *)&backbutton) {
-	firsty = 0;
-	start_loading();
-	--history_last;
-	/* Note: history_last is unsigned ! */
-	if(history_last > WWW_CONF_HISTORY_SIZE) {
-	  history_last = WWW_CONF_HISTORY_SIZE - 1;
-	}
-	memcpy(url, history[(int)history_last], WWW_CONF_MAX_URLLEN);
-	*history[(int)history_last] = 0;
-	open_url();
-	CTK_WIDGET_FOCUS(&mainwindow, &backbutton);
+	history_next = history_prev();
+	memcpy(url, history_next, WWW_CONF_MAX_URLLEN);
+	*history_next = 0;
+	open_page(0);
 #endif /* WWW_CONF_HISTORY_SIZE > 0 */
       } else if(w == (struct ctk_widget *)&downbutton) {
-	firsty = pagey + WWW_CONF_WEBPAGE_HEIGHT - 2;
-	start_loading();
-	open_url();
-	CTK_WIDGET_FOCUS(&mainwindow, &downbutton);
+	open_page(pagey + WWW_CONF_WEBPAGE_HEIGHT - 2);
       } else if(w == (struct ctk_widget *)&stopbutton) {
-	loading = 0;
-	webclient_close();
+	/* This works before the connection is there, too. */
+	webclient_drop();
+	end_page("Stopped");
 #if WWW_CONF_WITH_WGET || defined(WWW_CONF_WGET_EXEC)
       } else if(w == (struct ctk_widget *)&wgetnobutton) {
 #if CTK_CONF_WINDOWS
@@ -1260,15 +1360,12 @@ PROCESS_THREAD(www_process, ev, data)
 #endif /* WWW_CONF_FORMS */
       }
     } else if(ev == ctk_signal_hyperlink_activate) {
-      firsty = 0;
 #if WWW_CONF_HISTORY_SIZE > 0
       log_back();
 #endif /* WWW_CONF_HISTORY_SIZE > 0 */
       set_link(w->widget.hyperlink.url);
       show_url();
-      open_url();
-      start_loading();
-      CTK_WIDGET_FOCUS(&mainwindow, &stopbutton);
+      open_page(0);
     } else if(ev == ctk_signal_hyperlink_hover) {
       if(CTK_WIDGET_TYPE((struct ctk_widget *)data) == CTK_WIDGET_HYPERLINK) {
 #ifdef WITH_PETSCII
@@ -1283,13 +1380,13 @@ PROCESS_THREAD(www_process, ev, data)
 #endif /* WITH_PETSCII */
       }
 #if UIP_UDP
-    } else if(ev == resolv_event_found) {
+    } else if(ev == resolv_event_found && loading) { /* not stopped */
       /* Either found a hostname, or not. */
       if((char *)data != NULL &&
 	 resolv_lookup((char *)data, NULL) == RESOLV_STATUS_CACHED) {
 	open_url();
       } else {
-	show_statustext("Host not found");
+	end_page("Host not found");
       }
 #endif /* UIP_UDP */
     } else if(ev == ctk_signal_window_close ||
@@ -1309,18 +1406,14 @@ PROCESS_THREAD(www_process, ev, data)
 static void
 set_url(char *host, uint16_t port, char *file)
 {
-  char *urlptr;
-
   memset(url, 0, WWW_CONF_MAX_URLLEN);
   
   if(strncmp(file, http_http, 7) == 0) {
     strncpy(url, file, sizeof(url));
   } else {
     strncpy(url, http_http, 7);
-    urlptr = url + 7;
-    strcpy(urlptr, host);
-    urlptr += strlen(host);
-    strcpy(urlptr, file);
+    strcpy(url + 7, host);
+    strcpy(url + 7 + strlen(host), file);
   }
 
   show_url();
@@ -1334,7 +1427,7 @@ set_url(char *host, uint16_t port, char *file)
 void
 webclient_aborted(void)
 {
-  show_statustext("Connection reset by peer");
+  end_page("Connection reset by peer");
 }
 /*-----------------------------------------------------------------------------------*/
 /* webclient_timedout():
@@ -1345,7 +1438,7 @@ webclient_aborted(void)
 void
 webclient_timedout(void)
 {
-  show_statustext("Connection timed out");
+  end_page("Connection timed out");
 }
 /*-----------------------------------------------------------------------------------*/
 /* webclient_closed():
@@ -1357,7 +1450,9 @@ webclient_timedout(void)
 void
 webclient_closed(void)
 {
-  end_page("Stopped", &downbutton);
+  /* Only room() closes the connection: the page goes on. */
+  more = 1;
+  end_page("Stopped");
 }
 /*-----------------------------------------------------------------------------------*/
 /* webclient_connected():
@@ -1391,36 +1486,54 @@ webclient_datahandler(char *data, uint16_t len)
       receivingmsg[RECEIVING_DOTS + count] = ' ';
       show_statustext(receivingmsg);
       htmlparser_parse(data, len);
+#ifdef __APPLE2__
+      /* The text of a mixed page replaces the old one at once: end_page(). */
+      if(!mixed)
+#endif /* __APPLE2__ */
       redraw_window();
     } else {
       uip_abort();
+      loading = 0;
+#ifdef __APPLE2__
+      gr_release();
+#endif /* __APPLE2__ */
 #if WWW_CONF_WITH_WGET || defined(WWW_CONF_WGET_EXEC)
 #if CTK_CONF_WINDOWS
       ctk_dialog_open(&wgetdialog);
 #else /* CTK_CONF_WINDOWS */
-      strcpy(webpage + WWW_CONF_WEBPAGE_WIDTH * 5,
-	     (80 - WWW_CONF_WEBPAGE_WIDTH) / 2 +
-	     "                       This web page cannot be displayed.");
-      strcpy(webpage + WWW_CONF_WEBPAGE_WIDTH * 6,
-	     (80 - WWW_CONF_WEBPAGE_WIDTH) / 2 +
-	     "                       Would you like to download instead?");
-      CTK_WIDGET_ADD(&mainwindow, &wgetnobutton);
-      CTK_WIDGET_ADD(&mainwindow, &wgetyesbutton);
+      /* A row is drawn up to the first 0: blanks before the text. */
+      memset(webpage + WWW_CONF_WEBPAGE_WIDTH * 5, ' ', WWW_CONF_WEBPAGE_WIDTH * 2);
+      strcpy(webpage + WWW_CONF_WEBPAGE_WIDTH * 5 + (WWW_CONF_WEBPAGE_WIDTH - 34) / 2,
+	     "This web page cannot be displayed.");
+      strcpy(webpage + WWW_CONF_WEBPAGE_WIDTH * 6 + (WWW_CONF_WEBPAGE_WIDTH - 34) / 2,
+	     "Would you like to download instead?");
+      add_widget(&wgetnobutton);
+      add_widget(&wgetyesbutton);
       CTK_WIDGET_FOCUS(&mainwindow, &wgetyesbutton);
-      redraw_window();
+      show_buttons();
 #endif /* CTK_CONF_WINDOWS */
 #endif /* WWW_CONF_WITH_WGET || WWW_CONF_WGET_EXEC */
     }
-  } else {
-    /* Clear remaining parts of page. */
-    loading = 0;
   }
 
   if(data == NULL) {
-    loading = 0;
-    /* No focus: keys must not reach the URL until it is clicked. */
-    end_page("Done", NULL);
+    end_page("Done");
   }
+}
+/*-----------------------------------------------------------------------------------*/
+/* 1 if there is room for more of the page. A full page is only left when something
+   else arrives for it: the Down button must not lead to an empty page. */
+static unsigned char
+room(void)
+{
+#ifdef __APPLE2__
+  if(gr_showing < 3)
+#endif /* __APPLE2__ */
+  if(loading && y == webpagelabel.h) {
+    loading = 0;
+    webclient_close();
+  }
+  return loading;
 }
 /*-----------------------------------------------------------------------------------*/
 static void
@@ -1431,8 +1544,11 @@ add_pagewidget(char *text, unsigned char size, char *attrib, unsigned char type,
   static unsigned char maxwidth;
 
   newlines = 0;
+#ifdef __APPLE2__
+  gr_release();
+#endif /* __APPLE2__ */
 
-  if(!loading) {
+  if(!room()) {
     return;
   }
 
@@ -1446,7 +1562,7 @@ add_pagewidget(char *text, unsigned char size, char *attrib, unsigned char type,
      coordinate, we first try to jump to the next line. */
   if(size + x > maxwidth) {
     htmlparser_newline();
-    if(!loading) {
+    if(!room()) {
       return;
     }
   }
@@ -1485,7 +1601,7 @@ add_pagewidget(char *text, unsigned char size, char *attrib, unsigned char type,
 	strcpy(linkptr->url, attrib);
 	linkptr->key = htmlparser_linkkey;
 	CTK_WIDGET_SET_FLAG(&linkptr->hyperlink, CTK_WIDGET_FLAG_MONOSPACE);
-	CTK_WIDGET_ADD(&mainwindow, &linkptr->hyperlink);
+	add_widget(&linkptr->hyperlink);
       }
       break;
     }
@@ -1499,7 +1615,7 @@ add_pagewidget(char *text, unsigned char size, char *attrib, unsigned char type,
 	submitptr->formptr = formptr;
 	strcpy(submitptr->name, attrib);
 	CTK_WIDGET_SET_FLAG(&submitptr->button, CTK_WIDGET_FLAG_MONOSPACE);
-	CTK_WIDGET_ADD(&mainwindow, &submitptr->button);
+	add_widget(&submitptr->button);
       }
       break;
     }
@@ -1517,7 +1633,7 @@ add_pagewidget(char *text, unsigned char size, char *attrib, unsigned char type,
 	strcpy(textptr->name, attrib);
 	if(size) {
 	  CTK_WIDGET_SET_FLAG(&textptr->textentry, CTK_WIDGET_FLAG_MONOSPACE);
-	  CTK_WIDGET_ADD(&mainwindow, &textptr->textentry);
+	  add_widget(&textptr->textentry);
 	}
       }
       break;
@@ -1548,6 +1664,9 @@ htmlparser_newline(void)
   char *wptr;
 #endif /* WITH_PETSCII */
 
+#ifdef __APPLE2__
+  gr_release();
+#endif /* __APPLE2__ */
 #if defined(__APPLE2__) && !defined(WITH_80COL)
   /* A full <gr16> row has already ended the line, so its <br> is spare. */
   if(gr_showing == 4 && x == 0) {
@@ -1571,6 +1690,12 @@ htmlparser_newline(void)
   if(!loading) {
     return;
   }
+#ifdef __APPLE2__
+  if(gr_showing < 3)
+#endif /* __APPLE2__ */
+  if(y == webpagelabel.h) {
+    return; /* full: see room() */
+  }
 
   webpageptr += (WWW_CONF_WEBPAGE_WIDTH - x);
   ++y;
@@ -1593,17 +1718,15 @@ htmlparser_newline(void)
 
 #ifdef __APPLE2__
 #ifdef WITH_80COL
-  if(y == (gr_showing >= 3 ? 24 : webpagelabel.h)) {
+  if(gr_showing >= 3 && y == 24) {
 #else /* WITH_80COL */
   /* A row of a color picture is two lines. */
-  if(y == (gr_showing >= 3 ? (dgr_color ? 48 : 24) : webpagelabel.h)) {
+  if(gr_showing >= 3 && y == (dgr_color ? 48 : 24)) {
 #endif /* WITH_80COL */
-#else /* __APPLE2__ */
-  if(y == WWW_CONF_WEBPAGE_HEIGHT) {
-#endif /* __APPLE2__ */
     loading = 0;
     webclient_close();
   }
+#endif /* __APPLE2__ */
 }
 /*-----------------------------------------------------------------------------------*/
 void
@@ -1620,6 +1743,7 @@ htmlparser_word(char *word, unsigned char wordlen)
   newlines = 0;
   extra = wordgap;
 #ifdef __APPLE2__
+  gr_release();
   if(home_page) {
     extra = 0;
   }
@@ -1628,12 +1752,12 @@ htmlparser_word(char *word, unsigned char wordlen)
     extra = 0; /* a whole line */
   }
 
-  if(loading) {
+  if(room()) {
     if(wordlen + extra > WWW_CONF_WEBPAGE_WIDTH - x) {
       htmlparser_newline();
     }
 
-    if(loading) {
+    if(room()) {
       if(pagey == firsty) {
 	memcpy(webpageptr, word, wordlen);
 	webpageptr += wordlen;
@@ -1741,6 +1865,9 @@ formsubmit(struct inputattrib *trigger)
   struct formattrib *form = trigger->formptr;
   char delimiter = ISO_questionmark;
 
+#if WWW_CONF_HISTORY_SIZE > 0
+  log_back(); /* before the URL changes */
+#endif /* WWW_CONF_HISTORY_SIZE > 0 */
   set_link(form->action);
 
   /* No button pressed so prepare to look for default button. */
@@ -1772,13 +1899,8 @@ formsubmit(struct inputattrib *trigger)
     delimiter = ISO_ampersand;
   }
 
-#if WWW_CONF_HISTORY_SIZE > 0
-  log_back();
-#endif /* WWW_CONF_HISTORY_SIZE > 0 */
-
   show_url();
-  open_url();
-  start_loading();
+  open_page(0);
 }
 #endif /* WWW_CONF_FORMS */
 /*-----------------------------------------------------------------------------------*/
