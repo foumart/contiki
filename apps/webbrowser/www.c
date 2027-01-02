@@ -171,14 +171,12 @@ gr_watch(void)
 static void
 gr_enter(void)
 {
-  unsigned char mode;
-
-  mode = gr_pending;
+  gr_kept = gr_pending;
   gr_pending = 0;
   GR_SOFT(0xC010); /* clear the keyboard strobe */
   GR_SOFT(0xC054); /* page 1 */
   GR_SOFT(0xC056); /* lo-res, not hi-res */
-  if(mode == 3) {
+  if(gr_kept == 3) {
     /* Double lo-res: 80-column video with AN3 off. On a IIc, $C05E only
        reaches AN3 while IOUDIS is on; the IIe ignores $C07E. */
     GR_SOFT(0xC07E);
@@ -194,13 +192,13 @@ gr_enter(void)
     }
 #endif /* WITH_80COL */
   }
-  if(mode == 2 || mixed) {
+  if(gr_kept == 2 || mixed) {
     GR_SOFT(0xC053); /* mixed: bottom four rows stay text */
   } else {
     GR_SOFT(0xC052); /* full graphics */
   }
   GR_SOFT(0xC050); /* TXTCLR */
-  gr_showing = gr_kept = mode;
+  gr_showing = gr_kept;
   gr_watch();
 }
 
@@ -209,8 +207,8 @@ gr_enter(void)
 static unsigned char
 gr_poll(void)
 {
-  unsigned char key;
-  unsigned char down;
+  static unsigned char key;
+  static unsigned char down;
 
   if(!gr_showing) {
     return 0;
@@ -304,6 +302,11 @@ static char url[WWW_CONF_MAX_URLLEN + 1];
 static char webpage[WWW_CONF_WEBPAGE_WIDTH *
 		    WWW_CONF_WEBPAGE_HEIGHT + 1];
 
+/* The keys of the top line buttons, when no text is being edited. */
+#define KEY_BACK    0x02 /* Ctrl-B, or Esc */
+#define KEY_FORWARD 0x17 /* Ctrl-W */
+#define KEY_RELOAD  0x12 /* Ctrl-R: Go */
+
 /* The CTK widgets for the main window. */
 static struct ctk_window mainwindow;
 
@@ -315,14 +318,14 @@ static struct ctk_window mainwindow;
 #if WWW_CONF_HISTORY_SIZE > 0
 static struct ctk_button backbutton =
   {TOP_BUTTON(0, 4, "Back")};
+static struct ctk_button forwardbutton =
+  {TOP_BUTTON(7, 7, "Forward")};
 static struct ctk_button downbutton =
-  {TOP_BUTTON(10, 4, "Down")};
+  {TOP_BUTTON(17, 4, "Down")};
 #else /* WWW_CONF_HISTORY_SIZE > 0 */
 static struct ctk_button downbutton =
   {TOP_BUTTON(0, 4, "Down")};
 #endif /* WWW_CONF_HISTORY_SIZE > 0 */
-static struct ctk_button stopbutton =
-  {TOP_BUTTON(WWW_CONF_WEBPAGE_WIDTH - 16, 4, "Stop")};
 static struct ctk_button gobutton =
   {TOP_BUTTON(WWW_CONF_WEBPAGE_WIDTH - 4, 2, "Go")};
 
@@ -375,10 +378,13 @@ static struct ctk_button wgetyesbutton =
 #endif /* WWW_CONF_WITH_WGET || WWW_CONF_WGET_EXEC */
 
 #if WWW_CONF_HISTORY_SIZE > 0
-/* The char arrays that hold the history of visited URLs. */
+/* The visited URLs, in a ring: history_back entries for the Back button end before
+   history_next, and history_forward entries for the Forward button start there.
+   The current URL is not among them. */
 static char history[WWW_CONF_HISTORY_SIZE][WWW_CONF_MAX_URLLEN];
-/* The entry that is written next. */
 static char *history_next = history[0];
+static unsigned char history_back;
+static unsigned char history_forward;
 #endif /* WWW_CONF_HISTORY_SIZE > 0 */
 
 struct linkattrib {
@@ -491,14 +497,52 @@ redraw_window(void)
 }
 /*-----------------------------------------------------------------------------------*/
 #if WWW_CONF_HISTORY_SIZE > 0
-/* The history entry that the Back button opens. It may be empty. */
-static char *
-history_prev(void)
+/* Exchanges the current URL and the entry at history_next. */
+static void
+history_swap(void)
 {
-  if(history_next == history[0]) {
-    return history[WWW_CONF_HISTORY_SIZE - 1];
+#if defined(__APPLE2__) && WWW_CONF_MAX_URLLEN < 256
+  /* A quarter of the size of the C code. */
+  __asm__("lda %v", history_next);
+  __asm__("sta ptr1");
+  __asm__("lda %v+1", history_next);
+  __asm__("sta ptr1+1");
+  __asm__("ldy #%b", (unsigned char)WWW_CONF_MAX_URLLEN);
+ next:
+  __asm__("dey");
+  __asm__("ldx %v,y", url);
+  __asm__("lda (ptr1),y");
+  __asm__("sta %v,y", url);
+  __asm__("txa");
+  __asm__("sta (ptr1),y");
+  __asm__("tya");
+  __asm__("bne %g", next);
+#else /* __APPLE2__ */
+  unsigned short i;
+  char c;
+  register char *entry;
+
+  entry = history_next;
+  i = WWW_CONF_MAX_URLLEN;
+  do {
+    --i;
+    c = url[i];
+    url[i] = entry[i];
+    entry[i] = c;
+  } while(i != 0);
+#endif /* __APPLE2__ */
+}
+/*-----------------------------------------------------------------------------------*/
+static void
+history_advance(void)
+{
+  history_next += WWW_CONF_MAX_URLLEN;
+  if(history_next == history[0] + sizeof(history)) {
+    history_next = history[0];
   }
-  return history_next - WWW_CONF_MAX_URLLEN;
+  if(history_back != WWW_CONF_HISTORY_SIZE) {
+    ++history_back;
+  }
 }
 #endif /* WWW_CONF_HISTORY_SIZE > 0 */
 /*-----------------------------------------------------------------------------------*/
@@ -514,7 +558,8 @@ add_button(struct ctk_button *button)
 /* show_buttons():
  *
  * Redraws the window with only those buttons in the top line that do something
- * now: Stop while a page loads, else Go, and Down if the page goes on. They
+ * now: Back and Forward if the history has such a page, and when no page loads Go,
+ * and Down if the page goes on. They
  * follow the URL in the list of widgets, after everything that belongs to the
  * page. */
 static void
@@ -522,13 +567,14 @@ show_buttons(void)
 {
   buttons = NULL;
 #if WWW_CONF_HISTORY_SIZE > 0
-  if(*history_prev() != 0) {
+  if(history_back != 0) {
     add_button(&backbutton);
   }
+  if(history_forward != 0) {
+    add_button(&forwardbutton);
+  }
 #endif /* WWW_CONF_HISTORY_SIZE > 0 */
-  if(loading) {
-    add_button(&stopbutton);
-  } else {
+  if(!loading) {
     if(more) {
       add_button(&downbutton);
       CTK_WIDGET_FOCUS(&mainwindow, &downbutton);
@@ -664,10 +710,10 @@ show_statustext(char *text)
 static void
 home_draw(void)
 {
-  unsigned char y;
-  unsigned char i;
-  unsigned char c;
-  char *line;
+  static unsigned char y;
+  static unsigned char i;
+  static unsigned char c;
+  register char *line;
 
 #ifdef WITH_80COL
   videomode(VIDEOMODE_40COL);
@@ -1018,7 +1064,7 @@ end_page(char *status)
 static void
 open_url(void)
 {
-  unsigned char i;
+  static unsigned char i;
   static char host[32];
   char *file;
   register char *urlptr;
@@ -1167,13 +1213,10 @@ set_link(char *link)
 static void
 log_back(void)
 {
-  if(strncmp(url, history_next, WWW_CONF_MAX_URLLEN) != 0) {
+  if(*url != 0) {
     memcpy(history_next, url, WWW_CONF_MAX_URLLEN);
-    if(history_next == history[WWW_CONF_HISTORY_SIZE - 1]) {
-      history_next = history[0];
-    } else {
-      history_next += WWW_CONF_MAX_URLLEN;
-    }
+    history_advance();
+    history_forward = 0;
   }
 }
 #endif /* WWW_CONF_HISTORY_SIZE > 0 */
@@ -1272,13 +1315,27 @@ PROCESS_THREAD(www_process, ev, data)
     }
 #endif /* __APPLE2__ */
 
+    if(ev == ctk_signal_keypress) {
+      linkkey = (unsigned char)(size_t)data;
+      w = NULL;
+      if(linkkey == KEY_RELOAD) {
+	w = (struct ctk_widget *)&gobutton;
+#if WWW_CONF_HISTORY_SIZE > 0
+      } else if(linkkey == KEY_FORWARD && history_forward != 0) {
+	w = (struct ctk_widget *)&forwardbutton;
+      } else if((linkkey == KEY_BACK || linkkey == CH_ESC) &&
+		(history_back != 0
 #ifdef __APPLE2__
-    /* Esc is the Back button of a mixed page. */
-    if(mixed && ev == ctk_signal_keypress && (char)(size_t)data == CH_ESC) {
-      ev = ctk_signal_widget_activate;
-      w = (struct ctk_widget *)&backbutton;
-    }
+		 || mixed /* the top line is not there */
 #endif /* __APPLE2__ */
+		 )) {
+	w = (struct ctk_widget *)&backbutton;
+#endif /* WWW_CONF_HISTORY_SIZE > 0 */
+      }
+      if(w != NULL) {
+	ev = ctk_signal_widget_activate;
+      }
+    }
 
     if(ev == PROCESS_EVENT_TIMER && blinklabel.w != 0) {
       blink();
@@ -1286,7 +1343,6 @@ PROCESS_THREAD(www_process, ev, data)
 
     /* The accesskey of a link. Not while loading: a key held down repeats. */
     if(ev == ctk_signal_keypress && !loading) {
-      linkkey = (unsigned char)(size_t)data;
       if(linkkey & 0x40) {
 	linkkey |= 0x20; /* caps lock */
       }
@@ -1305,24 +1361,35 @@ PROCESS_THREAD(www_process, ev, data)
       if(w == (struct ctk_widget *)&gobutton ||
 	 w == (struct ctk_widget *)&urlentry) {
 #if WWW_CONF_HISTORY_SIZE > 0
-	log_back();
+	if(strcmp(url, editurl) != 0) { /* else the page is only reloaded */
+	  log_back();
+	}
 #endif /* WWW_CONF_HISTORY_SIZE > 0 */
 	memcpy(url, editurl, WWW_CONF_MAX_URLLEN);
 	petsciiconv_toascii(url, WWW_CONF_MAX_URLLEN);
 	open_page(0);
 #if WWW_CONF_HISTORY_SIZE > 0
       } else if(w == (struct ctk_widget *)&backbutton) {
-	history_next = history_prev();
-	memcpy(url, history_next, WWW_CONF_MAX_URLLEN);
-	*history_next = 0;
+	if(history_back != 0) {
+	  --history_back;
+	  ++history_forward;
+	  if(history_next == history[0]) {
+	    history_next += sizeof(history);
+	  }
+	  history_next -= WWW_CONF_MAX_URLLEN;
+	  history_swap();
+	} else {
+	  *url = 0; /* leaves a picture that was the first page */
+	}
+	open_page(0);
+      } else if(w == (struct ctk_widget *)&forwardbutton) {
+	--history_forward;
+	history_swap();
+	history_advance();
 	open_page(0);
 #endif /* WWW_CONF_HISTORY_SIZE > 0 */
       } else if(w == (struct ctk_widget *)&downbutton) {
 	open_page(pagey + WWW_CONF_WEBPAGE_HEIGHT - 2);
-      } else if(w == (struct ctk_widget *)&stopbutton) {
-	/* This works before the connection is there, too. */
-	webclient_drop();
-	end_page("Stopped");
 #if WWW_CONF_WITH_WGET || defined(WWW_CONF_WGET_EXEC)
       } else if(w == (struct ctk_widget *)&wgetnobutton) {
 #if CTK_CONF_WINDOWS
@@ -1380,7 +1447,7 @@ PROCESS_THREAD(www_process, ev, data)
 #endif /* WITH_PETSCII */
       }
 #if UIP_UDP
-    } else if(ev == resolv_event_found && loading) { /* not stopped */
+    } else if(ev == resolv_event_found) {
       /* Either found a hostname, or not. */
       if((char *)data != NULL &&
 	 resolv_lookup((char *)data, NULL) == RESOLV_STATUS_CACHED) {
@@ -1411,7 +1478,7 @@ set_url(char *host, uint16_t port, char *file)
   if(strncmp(file, http_http, 7) == 0) {
     strncpy(url, file, sizeof(url));
   } else {
-    strncpy(url, http_http, 7);
+    strcpy(url, http_http);
     strcpy(url + 7, host);
     strcpy(url + 7 + strlen(host), file);
   }
@@ -1452,7 +1519,7 @@ webclient_closed(void)
 {
   /* Only room() closes the connection: the page goes on. */
   more = 1;
-  end_page("Stopped");
+  end_page("More below");
 }
 /*-----------------------------------------------------------------------------------*/
 /* webclient_connected():
@@ -1481,9 +1548,9 @@ webclient_datahandler(char *data, uint16_t len)
 {
   if(len > 0) {
     if(strstr(webclient_mimetype(), http_html + 1) != 0) {
-      receivingmsg[RECEIVING_DOTS + count] = '.';
+      (receivingmsg + RECEIVING_DOTS)[count] = '.';
       count = (count + 1) & 3;
-      receivingmsg[RECEIVING_DOTS + count] = ' ';
+      (receivingmsg + RECEIVING_DOTS)[count] = ' ';
       show_statustext(receivingmsg);
       htmlparser_parse(data, len);
 #ifdef __APPLE2__
@@ -1577,7 +1644,9 @@ add_pagewidget(char *text, unsigned char size, char *attrib, unsigned char type,
   }
 
   if(firsty == pagey) {
-    unsigned char attriblen = strlen(attrib);
+    static unsigned char attriblen;
+
+    attriblen = strlen(attrib);
 
     wptr = webpageptr;
     /* To save memory, we'll copy the widget text to the web page
@@ -1738,7 +1807,7 @@ htmlparser_set_wordgap(unsigned char on)
 void
 htmlparser_word(char *word, unsigned char wordlen)
 {
-  unsigned char extra;
+  static unsigned char extra;
 
   newlines = 0;
   extra = wordgap;
@@ -1777,8 +1846,8 @@ htmlparser_word(char *word, unsigned char wordlen)
 void
 htmlparser_link(char *text, unsigned char textlen, char *url)
 {
-  unsigned char lead;
-  unsigned char end;
+  static unsigned char lead;
+  static unsigned char end;
 
   /* No link for https or fragment-only as we would't be able to handle it anyway. */
   if(url[0] == ISO_hash || strncmp(url, http_https, sizeof(http_https) - 1) == 0) {
