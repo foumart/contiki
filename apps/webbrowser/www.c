@@ -329,6 +329,14 @@ static struct ctk_button downbutton =
 static struct ctk_button gobutton =
   {TOP_BUTTON(WWW_CONF_WEBPAGE_WIDTH - 4, 2, "Go")};
 
+#ifdef __APPLE2__
+/* The buttons below the picture of a mixed page after an error. */
+static struct ctk_button refreshbutton =
+  {CTK_BUTTON(0, MIX_ROWS + 2, 7, "Refresh")};
+static struct ctk_button exitbutton =
+  {CTK_BUTTON(11, MIX_ROWS + 2, 4, "Exit")};
+#endif /* __APPLE2__ */
+
 static struct ctk_separator sep1 =
   {CTK_SEPARATOR(0, 2, WWW_CONF_WEBPAGE_WIDTH)};
 
@@ -1055,6 +1063,29 @@ end_page(char *status)
                                           pageattribs + sizeof(pageattribs) - 5, 10));
 }
 /*-----------------------------------------------------------------------------------*/
+/* The page does not come. A mixed page keeps its picture, and its four lines show
+   the error and two buttons. */
+static void
+end_error(char *text)
+{
+#ifdef __APPLE2__
+  if(mixed) {
+    gr_held = 0;
+    gr_showing = gr_kept; /* for mix_text() */
+    mix_text();
+    memset(webpage, 0, WWW_CONF_WEBPAGE_WIDTH * 4);
+    blinklabel.w = 0;
+    statustext.y = MIX_ROWS;
+    webpagelabel.y = MIX_ROWS + 1;
+    webpagelabel.h = 3;
+    add_widget(&statustext);
+    add_widget(&exitbutton);
+    add_widget(&refreshbutton);
+  }
+#endif /* __APPLE2__ */
+  end_page(text);
+}
+/*-----------------------------------------------------------------------------------*/
 /* open_url():
  *
  * Called when the URL present in the global "url" variable should be
@@ -1098,6 +1129,9 @@ open_url(void)
     }
     strncpy(url, http_http, 7);
   }
+
+  /* What Go opens again, whatever comes now. */
+  show_url();
 
   /* Find host part of the URL. */
   urlptr = &url[7];
@@ -1146,7 +1180,7 @@ open_url(void)
   /* The hostname we present in the hostname table, so we send out the
      initial GET request. */
   if(webclient_get(host, 80, file) == 0) {
-    end_page("Cannot connect");
+    end_error("Cannot connect");
   } else {
     show_statustext("Connecting...");
   }
@@ -1359,6 +1393,9 @@ PROCESS_THREAD(www_process, ev, data)
       webclient_appcall(data);
     } else if(ev == ctk_signal_widget_activate) {
       if(w == (struct ctk_widget *)&gobutton ||
+#ifdef __APPLE2__
+	 w == (struct ctk_widget *)&refreshbutton ||
+#endif /* __APPLE2__ */
 	 w == (struct ctk_widget *)&urlentry) {
 #if WWW_CONF_HISTORY_SIZE > 0
 	if(strcmp(url, editurl) != 0) { /* else the page is only reloaded */
@@ -1390,6 +1427,13 @@ PROCESS_THREAD(www_process, ev, data)
 #endif /* WWW_CONF_HISTORY_SIZE > 0 */
       } else if(w == (struct ctk_widget *)&downbutton) {
 	open_page(pagey + WWW_CONF_WEBPAGE_HEIGHT - 2);
+#ifdef __APPLE2__
+      } else if(w == (struct ctk_widget *)&exitbutton) {
+	/* The empty browser window, with the same error. */
+	gr_leave();
+	start_loading();
+	end_page(statustext.text);
+#endif /* __APPLE2__ */
 #if WWW_CONF_WITH_WGET || defined(WWW_CONF_WGET_EXEC)
       } else if(w == (struct ctk_widget *)&wgetnobutton) {
 #if CTK_CONF_WINDOWS
@@ -1431,7 +1475,6 @@ PROCESS_THREAD(www_process, ev, data)
       log_back();
 #endif /* WWW_CONF_HISTORY_SIZE > 0 */
       set_link(w->widget.hyperlink.url);
-      show_url();
       open_page(0);
     } else if(ev == ctk_signal_hyperlink_hover) {
       if(CTK_WIDGET_TYPE((struct ctk_widget *)data) == CTK_WIDGET_HYPERLINK) {
@@ -1453,7 +1496,7 @@ PROCESS_THREAD(www_process, ev, data)
 	 resolv_lookup((char *)data, NULL) == RESOLV_STATUS_CACHED) {
 	open_url();
       } else {
-	end_page("Host not found");
+	end_error("Host not found");
       }
 #endif /* UIP_UDP */
     } else if(ev == ctk_signal_window_close ||
@@ -1494,7 +1537,7 @@ set_url(char *host, uint16_t port, char *file)
 void
 webclient_aborted(void)
 {
-  end_page("Connection reset by peer");
+  end_error("Connection reset by peer");
 }
 /*-----------------------------------------------------------------------------------*/
 /* webclient_timedout():
@@ -1505,7 +1548,7 @@ webclient_aborted(void)
 void
 webclient_timedout(void)
 {
-  end_page("Connection timed out");
+  end_error("Connection timed out");
 }
 /*-----------------------------------------------------------------------------------*/
 /* webclient_closed():
@@ -1968,7 +2011,6 @@ formsubmit(struct inputattrib *trigger)
     delimiter = ISO_ampersand;
   }
 
-  show_url();
   open_page(0);
 }
 #endif /* WWW_CONF_FORMS */

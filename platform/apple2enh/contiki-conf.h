@@ -73,6 +73,10 @@
 #ifndef UIP_CONF_UDP_CONNS
 #define UIP_CONF_UDP_CONNS 2
 #endif
+/* The addresses of host names to remember, 44 bytes each. */
+#ifndef UIP_CONF_RESOLV_ENTRIES
+#define UIP_CONF_RESOLV_ENTRIES 2
+#endif
 #ifndef UIP_CONF_ARPTAB_SIZE
 #define UIP_CONF_ARPTAB_SIZE 4
 #endif
@@ -91,6 +95,8 @@
 #define WWW_CONF_PAGEATTRIB_SIZE 1200
 #define WWW_CONF_WEBPAGE_HEIGHT 19
 #define WWW_CONF_HISTORY_SIZE    4
+/* Ten buffers have this size. The default is 255. */
+#define WWW_CONF_MAX_URLLEN      245
 #define WWW_CONF_WGET_EXEC(url) exec("wget", url)
 /* Text file with the URL to open at startup. It may be missing. */
 #define WWW_CONF_HOMEPAGE_FILE  "homepage.cfg"
