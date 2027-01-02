@@ -172,90 +172,97 @@ unsigned char htmlparser_linkkey;
 static unsigned char after_link;
 
 /*-----------------------------------------------------------------------------------*/
-static char last[1] = {(char)0xff};
-
+/* In the order find_tag() tries them: the tags that the pages have most come
+   first. */
 static const char *tags[] = {
-#define TAG_FIRST       0
-#define TAG_SLASHA      0
-  html_slasha,
-#define TAG_SLASHBLINK  1
-  html_slashblink,
-#define TAG_SLASHDIV    2
-  html_slashdiv,
-#define TAG_SLASHFORM   3
-  html_slashform,
-#define TAG_SLASHGR     4
-  html_slashgr,
-#define TAG_SLASHH      5
-  html_slashh,
-#define TAG_SLASHHOME   6
-  html_slashhome,
-#define TAG_SLASHI      7
-  html_slashi,
-#define TAG_SLASHSCRIPT  8
-  html_slashscript,
-#define TAG_SLASHSELECT  9
-  html_slashselect,
-#define TAG_SLASHSTYLE 10
-  html_slashstyle,
-#define TAG_SLASHU     11
-  html_slashu,
-#define TAG_A          12
-  html_a,
-#define TAG_BLINK      13
-  html_blink,
-#define TAG_BODY       14
-  html_body,
-#define TAG_BR         15
-  html_br,
-#define TAG_DGR        16
-  html_dgr,
-#define TAG_FORM       17
-  html_form,
-#define TAG_GR         18
-  html_gr,
-#define TAG_GR16       19
-  html_gr16,
-#define TAG_GR2        20
-  html_gr2,
-#define TAG_H1         21
-  html_h1,
-#define TAG_H2         22
-  html_h2,
-#define TAG_H3         23
-  html_h3,
-#define TAG_H4         24
-  html_h4,
-#define TAG_HOME       25
-  html_home,
-#define TAG_I          26
-  html_i,
-#define TAG_IMG        27
-  html_img,
-#define TAG_INPUT      28
-  html_input,
-#define TAG_LI         29
-  html_li,
-#define TAG_P          30
-  html_p,
-#define TAG_SCRIPT     31
-  html_script,
-#define TAG_SELECT     32
-  html_select,
-#define TAG_STYLE      33
-  html_style,
-#define TAG_TR         34
-  html_tr,
-#define TAG_U          35
+#define TAG_U           0
   html_u,
+#define TAG_SLASHU      1
+  html_slashu,
+#define TAG_I           2
+  html_i,
+#define TAG_SLASHI      3
+  html_slashi,
+#define TAG_A           4
+  html_a,
+#define TAG_SLASHA      5
+  html_slasha,
+#define TAG_BR          6
+  html_br,
+#define TAG_SLASHBLINK  7
+  html_slashblink,
+#define TAG_SLASHDIV    8
+  html_slashdiv,
+#define TAG_SLASHFORM   9
+  html_slashform,
+#define TAG_SLASHGR    10
+  html_slashgr,
+#define TAG_SLASHH     11
+  html_slashh,
+#define TAG_SLASHHOME  12
+  html_slashhome,
+#define TAG_SLASHSCRIPT 13
+  html_slashscript,
+#define TAG_SLASHSELECT 14
+  html_slashselect,
+#define TAG_SLASHSTYLE 15
+  html_slashstyle,
+#define TAG_BLINK      16
+  html_blink,
+#define TAG_BODY       17
+  html_body,
+#define TAG_DGR        18
+  html_dgr,
+#define TAG_FORM       19
+  html_form,
+#define TAG_GR         20
+  html_gr,
+#define TAG_GR16       21
+  html_gr16,
+#define TAG_GR2        22
+  html_gr2,
+#define TAG_H1         23
+  html_h1,
+#define TAG_H2         24
+  html_h2,
+#define TAG_H3         25
+  html_h3,
+#define TAG_H4         26
+  html_h4,
+#define TAG_HOME       27
+  html_home,
+#define TAG_IMG        28
+  html_img,
+#define TAG_INPUT      29
+  html_input,
+#define TAG_LI         30
+  html_li,
+#define TAG_P          31
+  html_p,
+#define TAG_SCRIPT     32
+  html_script,
+#define TAG_SELECT     33
+  html_select,
+#define TAG_STYLE      34
+  html_style,
+#define TAG_TR         35
+  html_tr,
 #define TAG_LAST       36
-  last,
 };
 
 /*-----------------------------------------------------------------------------------*/
+/* What is left to parse, and the character that parse_word() is at. Static, as
+   cc65 is slow with what is on the stack. */
+static char *data;
+static uint16_t datalen;
+static unsigned char c;
+
 static unsigned char
-iswhitespace(char c)
+iswhitespace(void)
 {
+  if(c > ISO_space) {
+    return 0;
+  }
   return (c == ISO_space ||
 	  c == ISO_nl ||
 	  c == ISO_cr ||
@@ -322,8 +329,11 @@ switch_majorstate(unsigned char newstate)
 }
 /*-----------------------------------------------------------------------------------*/
 static void
-add_char(unsigned char c)
+add_char(unsigned char ch)
 {
+  static unsigned char c;
+
+  c = ch;
   /* <u> is MouseText ($40-$5F with the alternate set). <i> is inverse:
      $80-$BF, and $01-$1E for the lowercase letters. */
   if(s.style == 3) {
@@ -371,41 +381,25 @@ newline(void)
 }
 /*-----------------------------------------------------------------------------------*/
 static unsigned char
-find_tag(char *tag)
+find_tag(void)
 {
-  static unsigned char first, last, i, tabi;
-  static char tagc;
-  
-  first = TAG_FIRST;
-  last = TAG_LAST;
-  i = 0;
+  static unsigned char i, tabi;
+  register const char *name;
 
-  do {
-    tagc = tag[i];
-
-    if((tagc == 0 || tagc == ISO_slash) && tags[first][i] == 0) {
-      return first;
+  for(tabi = 0; tabi < TAG_LAST; ++tabi) {
+    name = tags[tabi];
+    i = 0;
+    while(s.tag[i] == name[i]) {
+      if(name[i] == 0) {
+	return tabi;
+      }
+      ++i;
     }
-
-    tabi = first;
-
-    /* First, find first matching tag from table. */
-    while(tagc > (tags[tabi])[i] && tabi < last) {
-      ++tabi;
+    /* <br/> is <br> */
+    if(name[i] == 0 && s.tag[i] == ISO_slash) {
+      return tabi;
     }
-    first = tabi;
-
-    /* Second, find last matching tag from table. */
-    while(tagc == (tags[tabi])[i] && tabi < last) {
-      ++tabi;
-    }
-    last = tabi;
-
-    /* If first and last matching tags are equal, we have a non-match
-       and return. Else we continue with the next character. */
-    ++i;
-
-  } while(last != first);
+  }
   return TAG_LAST;
 }
 /*-----------------------------------------------------------------------------------*/
@@ -416,7 +410,7 @@ parse_tag(void)
   static unsigned char tag;
   static unsigned char size;
 
-  tag = find_tag(s.tag);
+  tag = find_tag();
   /* If we are inside a <script> we mustn't interpret any tags
      (inside JavaScript strings) but wait for the </script>. */
   if(s.majorstate == MAJORSTATE_SCRIPT && tag != TAG_SLASHSCRIPT) {
@@ -625,20 +619,23 @@ parse_tag(void)
   }
 }
 /*-----------------------------------------------------------------------------------*/
-static uint16_t
-parse_word(char *data, uint8_t dlen)
+/* Returns how much of the data it has parsed, at most 255. */
+static unsigned char
+parse_word(void)
 {
   static uint8_t i;
   static uint8_t len;
-  unsigned char c;
 
-  len = dlen;
+  len = 255;
+  if(datalen < 255) {
+    len = (uint8_t)datalen;
+  }
 
   switch(s.minorstate) {
   case MINORSTATE_TEXT:
     for(i = 0; i < len; ++i) {
       c = data[i];
-      if(iswhitespace(c)) {
+      if(iswhitespace()) {
 	/* The link widget no longer reserves a cell. A real space after
 	   </a> still separates the next word; a newline does not. */
 	if(after_link && s.wordlen == 0 && c == ISO_space) {
@@ -675,7 +672,7 @@ parse_word(char *data, uint8_t dlen)
 	s.minorstate = MINORSTATE_TEXT;
 	add_char(' ');
 	break;
-      } else if(iswhitespace(c)) {
+      } else if(iswhitespace()) {
 	s.minorstate = MINORSTATE_TEXT;
 	add_char('&');
 	add_char(' ');
@@ -706,7 +703,7 @@ parse_word(char *data, uint8_t dlen)
 	endtagfound();
 	parse_tag();
 	break;
-      } else if(iswhitespace(c)) {
+      } else if(iswhitespace()) {
 	/* The name of the tag found. We continue parsing the tag
 	   attr.*/
 	s.minorstate = MINORSTATE_TAGATTR;
@@ -754,7 +751,7 @@ parse_word(char *data, uint8_t dlen)
 	s.tagptr = 0;
 	endtagfound();
 	break;
-      } else if(iswhitespace(c)) {
+      } else if(iswhitespace()) {
 	if(s.tagattrptr == 0) {
 	  /* Discard leading spaces. */
 	} else {
@@ -785,7 +782,7 @@ parse_word(char *data, uint8_t dlen)
   case MINORSTATE_TAGATTRSPACE:
     for(i = 0; i < len; ++i) {
       c = data[i];
-      if(iswhitespace(c)) {
+      if(iswhitespace()) {
 	/* Discard spaces. */
       } else if(c == ISO_eq) {
 	s.minorstate = MINORSTATE_TAGATTRPARAMNQ;
@@ -817,7 +814,7 @@ parse_word(char *data, uint8_t dlen)
 	s.tagptr = 0;
 	endtagfound();
 	break;
-      } else if(iswhitespace(c) && s.tagattrparamptr == 0) {
+      } else if(iswhitespace() && s.tagattrparamptr == 0) {
 	/* Discard leading spaces. */
       } else if((c == ISO_citation ||
 		 c == ISO_citation2) && s.tagattrparamptr == 0) {
@@ -825,7 +822,7 @@ parse_word(char *data, uint8_t dlen)
 	s.quotechar = c;
 	PRINTF(("tag attr param q found\n"));
 	break;
-      } else if(iswhitespace(c)) {
+      } else if(iswhitespace()) {
 	PRINTF(("Non-leading space found at %d\n", s.tagattrparamptr));
 	/* Stop parsing if a non-leading space was found */
 	endtagfound();
@@ -862,7 +859,7 @@ parse_word(char *data, uint8_t dlen)
 	endtagfound();
 	break;
       } else {
-	if(iswhitespace(c)) {
+	if(iswhitespace()) {
 	  s.tagattrparam[s.tagattrparamptr] = ISO_space;
 	} else {
 	  s.tagattrparam[s.tagattrparamptr] = c;
@@ -915,16 +912,14 @@ parse_word(char *data, uint8_t dlen)
 }
 /*-----------------------------------------------------------------------------------*/
 void
-htmlparser_parse(char *data, uint16_t datalen)
+htmlparser_parse(char *newdata, uint16_t newlen)
 {
-  uint16_t plen;
-  
+  static unsigned char plen;
+
+  data = newdata;
+  datalen = newlen;
   while(datalen > 0) {
-    if(datalen > 255) {
-      plen = parse_word(data, 255);
-    } else {
-      plen = parse_word(data, (uint8_t)datalen);
-    }
+    plen = parse_word();
     datalen -= plen;
     data += plen;
   }
